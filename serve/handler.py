@@ -117,6 +117,12 @@ def request_path(target: str) -> str:
     return V1_V1_ALIASES.get(path, path)
 
 
+def _wire(obj) -> bytes:
+    """`obj` as the JSON a client is sent. Half of a surrogate pair, which a model's tool arguments can hold as an
+    escape ("\\ud83d"), is no UTF-8 character and goes out as "?"."""
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8", "replace")
+
+
 def _size_text(n: int) -> str:
     return f"{n >> 20} MiB" if n >= 1 << 20 else f"{n >> 10} KiB"
 
@@ -513,12 +519,12 @@ def make_handler(target: Service | Router):
             path = request_path(self.path)
             err = obj.get("error") if isinstance(obj.get("error"), dict) else {"message": str(obj)}
             if path == "/v1/messages":
-                data = b"event: error\ndata: " + json.dumps({"type": "error", "error": err}, ensure_ascii=False).encode() + b"\n\n"
+                data = b"event: error\ndata: " + _wire(obj) + b"\n\n"
             elif path == "/v1/responses":
-                data = b"event: error\ndata: " + json.dumps({"type": "error", "code": err.get("code"), "message": err.get("message")},
-                                                            ensure_ascii=False).encode() + b"\n\n"
+                data = b"event: error\ndata: " + _wire({"type": "error", "code": err.get("code"),
+                                                        "message": err.get("message")}) + b"\n\n"
             else:
-                data = b"data: " + json.dumps({"error": err}, ensure_ascii=False).encode() + b"\n\ndata: [DONE]\n\n"
+                data = b"data: " + _wire({"error": err}) + b"\n\ndata: [DONE]\n\n"
             self.wfile.write(data)
 
         def _starting(self, e) -> None:
@@ -531,7 +537,7 @@ def make_handler(target: Service | Router):
                 self.svc.monitor.json(code, obj)
             if self.sse_open:
                 return self._stream_error(obj)
-            body = json.dumps(obj, ensure_ascii=False).encode()
+            body = _wire(obj)
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self._cors()
@@ -1190,7 +1196,7 @@ def make_handler(target: Service | Router):
                     if c is None:
                         self.wfile.write(b": keep-alive\n\n")      # SSE comment
                     else:
-                        self.wfile.write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
+                        self.wfile.write(b"data: " + _wire(c) + b"\n\n")
                     self.wfile.flush()
                 self.wfile.write(b"data: [DONE]\n\n")
             except OSError:
@@ -1268,8 +1274,7 @@ def make_handler(target: Service | Router):
             last = time.monotonic()
 
             def send(e):
-                self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " +
-                                 json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " + _wire(e) + b"\n\n")
 
             try:
                 self._sse()
@@ -1699,8 +1704,7 @@ def make_handler(target: Service | Router):
                         self.wfile.write(b": keep-alive\n\n")
                     else:
                         name, e = item
-                        self.wfile.write(f"event: {name}\n".encode() + b"data: " +
-                                         json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                        self.wfile.write(f"event: {name}\n".encode() + b"data: " + _wire(e) + b"\n\n")
                     self.wfile.flush()
             except OSError:
                 cancel.set()

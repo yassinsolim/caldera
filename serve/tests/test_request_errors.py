@@ -165,5 +165,25 @@ class RefusedUnread(Case):
         self.assertEqual(self.status({}), 413)
 
 
+class HalfASurrogatePair(Case):
+    """A tool argument the model wrote with half of an emoji's escape: the call still reaches the client."""
+    SCRIPT = ('</think><tool_call>\n<function=note>\n<parameter=data>\n{"text": "a\\ud83d"}\n</parameter>\n</function>\n'
+              "</tool_call>")
+    SCHEMA = {"type": "object", "properties": {"data": {"type": "object"}}}
+    TOOLS = {CHAT: [{"type": "function", "function": {"name": "note", "parameters": SCHEMA}}],
+             MESSAGES_API: [{"name": "note", "input_schema": SCHEMA}],
+             RESPONSES: [{"type": "function", "name": "note", "parameters": SCHEMA}]}
+
+    def test_the_call_is_sent(self):
+        for path, tools in self.TOOLS.items():
+            for stream in (False, True):
+                with self.subTest(path=path, stream=stream):
+                    limit = "max_output_tokens" if path == RESPONSES else "max_tokens"
+                    status, text = self.post(path, {**BODIES[path], "tools": tools, limit: 500, "stream": stream})
+                    self.assertEqual(status, 200, text)
+                    self.assertIn("a?", text)
+                    self.assertNotIn("surrogates", text)
+
+
 if __name__ == "__main__":
     unittest.main()
