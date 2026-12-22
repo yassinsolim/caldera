@@ -138,18 +138,6 @@ class Service:
             row["context_length"] = n_ctx       # the top-level field OpenAI-shaped clients read; an unknown context is left out
         return row
 
-    def think_close_id(self) -> int:
-        """The token id that closes a thinking block (`</think>`): one token in this vocabulary."""
-        ids = self.tok.encode("</think>", parse_special=True)
-        if not ids:
-            raise ValueError("thinking_temperature: </think> does not encode to any token")
-        return int(ids[-1])
-
-    def think_close_seq(self) -> list[int]:
-        """The closing tag spelled as ordinary tokens (`</think>` with parse_special off), for a
-        model that writes the tag with its own pieces rather than one added special token."""
-        return list(self.tok.encode("</think>", parse_special=False))
-
     @property
     def tok(self):
         if isinstance(self._tok, Lazy):
@@ -1714,15 +1702,7 @@ class Service:
         this updates, and the answer-now signal that closes the thinking at its next clean point. A request with
         logprobs also gets ("logprobs", (channel, entry, index)) for each generated token ahead of the events of its
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
-        (serve/api/logprobs.py).
-        # A request that runs its thinking at its own temperature needs the tag that ends it: the engine reads the
-        # reply's picks, so the serve sends the token id, or the ordinary tokens that spell it.
-        if sampling is not None and sampling.get("thinking_temperature") is not None:
-            sampling = dict(sampling)
-            sampling.setdefault("think_close", self.think_close_id())
-            seq = self.think_close_seq()
-            if 1 < len(seq) <= 4:
-                sampling.setdefault("think_close_seq", ",".join(str(i) for i in seq))"""
+        (serve/api/logprobs.py)."""
         if live is not None:
             live.thinking = bool(thinking)
         spec = (sampling or {}).get(GRAMMAR_KEY)
@@ -1925,9 +1905,8 @@ class Service:
                             more = {**more, "pin_session": True}
                         # Per-phase sampling: a request may run its thinking block at `thinking_temperature` and its
                         # answer at `temperature`.  A pass that starts inside the block samples at the thinking
-                        # temperature and keeps the closing tag with it (an engine that reads the reply's picks
-                        # switches inside the window); the tag also ends the pass, so the next one starts in the
-                        # answer phase and takes the answer temperature even on a model that cannot switch.
+                        # temperature, closing tag included; the tag stops the pass softly, so the tokens the engine
+                        # still writes keep that temperature, and the next pass takes the answer's.
                         pass_sampling = sampling
                         think_t = sampling.get("thinking_temperature") if sampling else None
                         in_thinking = parser.state == "reasoning" or (
@@ -1937,9 +1916,8 @@ class Service:
                         phase_stopped = False
                         if phase_thinking:
                             pass_sampling = {**(sampling or {}), "temperature": float(think_t)}
-                        elif sampling and ("thinking_temperature" in sampling or "think_close" in sampling):
-                            pass_sampling = {k: v for k, v in sampling.items()
-                                             if k not in ("thinking_temperature", "think_close", "think_close_seq")}
+                        elif sampling and "thinking_temperature" in sampling:
+                            pass_sampling = {k: v for k, v in sampling.items() if k != "thinking_temperature"}
                         gen = self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,
 
                                                    session=session, **more) if emb \
