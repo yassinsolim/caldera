@@ -94,6 +94,10 @@ TURN_POLL_S = 0.5                           # how soon a request waiting for its
 # per-read deadline, not a total one - a slow client that keeps sending bytes is never cut off. A header read that
 # expires is ended by handle_one_request itself; a body that stops arriving is the 408 in _body.
 HTTP_BODY_S = 60.0
+# A refusal that goes out before its body was read (a wrong key, another site's page, a body over the limit): closing
+# at once would reset the connection and the client, still sending, would never see the answer. The rest is read and
+# dropped instead, until the client closes, goes silent for the first time or has had the second (seconds).
+DRAIN_IDLE_S, DRAIN_S = 5.0, 30.0
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
 V1_V1_ALIASES = {"/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_tokens": "/v1/messages/count_tokens"}
@@ -188,6 +192,7 @@ def make_handler(target: Service | Router):
         sse_open = False                                    # the stream's headers went out
         _sse_raw_wfile = None                               # underlying wfile while chunked SSE is active
         live = None                                         # this request's entry in router.live (answer now)
+        unread_body = False                                 # the request has a body nothing read to its end
 
         def finish(self):
             if isinstance(self.wfile, _ChunkedWriter):
@@ -198,6 +203,18 @@ def make_handler(target: Service | Router):
                 self.wfile = self._sse_raw_wfile
                 self._sse_raw_wfile = None
             super().finish()
+            if self.unread_body:
+                self._drop_body()
+
+        def _drop_body(self) -> None:
+            end = time.monotonic() + DRAIN_S
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(DRAIN_IDLE_S)
+                while time.monotonic() < end and self.connection.recv(1 << 16):
+                    pass
+            except OSError:
+                pass
 
         # a request's session identity, the headers a load balancer names its flows by (tinyllb's order), then the
         # request body's own field; the slot the engine runs a conversation in follows it.  The grok build CLI names
@@ -239,6 +256,7 @@ def make_handler(target: Service | Router):
             """Without an API key, check the Host header (DNS-rebinding protection); a key makes the check moot."""
             if not super().parse_request():
                 return False
+            self.unread_body = self._chunked() or self.headers.get("Content-Length", "0") != "0"
             host = self.headers.get("Host")
             if shared.api_key or host_allowed(host, shared.host_names, "*" in shared.allowed_hosts):
                 return True
@@ -314,7 +332,9 @@ def make_handler(target: Service | Router):
             """The request body, chunked or by Content-Length, at most `limit` (default shared.max_payload) bytes."""
             limit = shared.max_payload if limit is None else min(limit, shared.max_payload)
             if self._chunked():
-                return self._read_chunked(limit)
+                body = self._read_chunked(limit)
+                self.unread_body = False
+                return body
             try:
                 length = int(self.headers.get("Content-Length", 0))
             except ValueError:
@@ -327,6 +347,7 @@ def make_handler(target: Service | Router):
             body = self._read(length)
             if len(body) != length:
                 raise BadBody(400, "the request body ended before Content-Length bytes arrived")
+            self.unread_body = False
             return body
 
         def _is_json_content_type(self) -> bool:
@@ -1024,6 +1045,7 @@ def make_handler(target: Service | Router):
             if not complete:
                 self.close_connection = True
                 self._json(400, {"error": {"message": "incomplete control request body"}})
+            self.unread_body = not complete
             return complete
 
         def _own_page(self, what) -> bool:

@@ -143,5 +143,27 @@ class NoRoom(Case):
                 self.assertIn("no room for this conversation", text)
 
 
+class RefusedUnread(Case):
+    """The server refuses before it reads the body; the client, still sending, gets the answer and no reset."""
+    BIG = b" " * (8 << 20)
+
+    def status(self, headers):
+        c = http.client.HTTPConnection(*self.address, timeout=20)
+        self.addCleanup(c.close)
+        c.request("POST", CHAT, self.BIG, {"Content-Type": "application/json", **headers})
+        return c.getresponse().status
+
+    def test_a_wrong_key(self):
+        self.httpd.router.shared.api_key = "right"
+        self.assertEqual(self.status({"Authorization": "Bearer wrong"}), 401)
+
+    def test_a_foreign_page(self):
+        self.assertEqual(self.status({"Origin": "http://evil.example.com"}), 403)
+
+    def test_a_body_over_the_limit(self):
+        self.httpd.router.shared.max_payload = 1 << 20
+        self.assertEqual(self.status({}), 413)
+
+
 if __name__ == "__main__":
     unittest.main()
