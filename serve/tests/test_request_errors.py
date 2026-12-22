@@ -37,6 +37,22 @@ class RoomEngine(MockEngine):
         self.last = {"finish": "room", "generated": 1, "prompt_tokens": len(ids)}
 
 
+class EndlessEngine(MockEngine):
+    """Writes until it is cancelled; `ended` is set when it stops."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.running, self.ended = threading.Event(), threading.Event()
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
+        self.running.set()
+        try:
+            while not cancel.wait(0.01):
+                yield 65
+        finally:
+            self.ended.set()
+
+
 class Case(unittest.TestCase):
     ENGINE = MockEngine
     SCRIPT = "Thinking.</think>answer"
@@ -183,6 +199,22 @@ class HalfASurrogatePair(Case):
                     self.assertEqual(status, 200, text)
                     self.assertIn("a?", text)
                     self.assertNotIn("surrogates", text)
+
+
+class ClientLeaves(Case):
+    ENGINE = EndlessEngine
+
+    def test_bytes_after_the_request_do_not_hide_the_hang_up(self):
+        body = json.dumps({"model": self.svc.model, "messages": MESSAGES, "max_tokens": 1000}).encode()
+        head = (f"POST {CHAT} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n").encode()
+        with socket.create_connection(self.address, timeout=10) as s:
+            s.sendall(head + body)
+            self.assertTrue(self.engine.running.wait(10))
+            s.sendall(b"\r\n")
+            time.sleep(0.2)
+            self.assertFalse(self.engine.ended.is_set(), "bytes after the request are not a hang-up")
+        self.assertTrue(self.engine.ended.wait(2), "the reply went on after its client left")
 
 
 if __name__ == "__main__":

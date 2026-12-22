@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import select
+import selectors
 import socket
 import sys
 import threading
@@ -141,6 +141,20 @@ def _checked_max_tokens(req: dict, *keys: str) -> int:
         if not picked and v:
             picked = v
     return picked
+
+
+def _readable(socks, timeout: float | None = None) -> list:
+    """The sockets of `socks` with something to read. Not select.select: it refuses a descriptor of 1024 or more."""
+    with selectors.DefaultSelector() as sel:
+        for s in socks:
+            sel.register(s, selectors.EVENT_READ)
+        return [key.fileobj for key, _ in sel.select(timeout)]
+
+
+def _hung_up(sock) -> bool:
+    """Whether a readable socket whose request is fully read is at its end. Anything the client sent after the request
+    is read and dropped: left there, it would keep the socket readable and hide the end behind it."""
+    return sock.recv(1 << 16) == b""
 
 
 def _clean_log_token(text: str, limit: int = 64) -> str:
@@ -427,8 +441,7 @@ def make_handler(target: Service | Router):
             self.svc = self.turn.replica
 
         def _watch_client(self, cancel: threading.Event) -> None:
-            """Cancel the request when its client hangs up: a readable socket with nothing to read is EOF (the
-            request is fully read, so data is not a hang-up). Uses a socketpair to wake on done/cancel without polling."""
+            """Cancel the request when its client hangs up. Uses a socketpair to wake on done/cancel without polling."""
             done = self.watch_done = WakeEvent()
             sock = self.connection
 
@@ -448,10 +461,10 @@ def make_handler(target: Service | Router):
                         cancel.add_callback(wake)
                         detach_cancel = lambda: cancel.remove_callback(wake)
                     while not done.is_set() and not cancel.is_set():
-                        readable, _, _ = select.select([sock, wake_r], [], [])
+                        readable = _readable([sock, wake_r])
                         if wake_r in readable:
                             return
-                        if sock in readable and sock.recv(1, socket.MSG_PEEK) == b"":
+                        if sock in readable and _hung_up(sock):
                             cancel.set()
                             return
                 except (ConnectionError, TimeoutError):
@@ -473,8 +486,7 @@ def make_handler(target: Service | Router):
                 # Fallback if socketpair/select is unavailable (e.g. a mock connection without a socket fd)
                 while not done.wait(0.5) and not cancel.is_set():
                     try:
-                        readable, _, _ = select.select([sock], [], [], 0)
-                        gone = bool(readable) and sock.recv(1, socket.MSG_PEEK) == b""
+                        gone = sock in _readable([sock], 0) and _hung_up(sock)
                     except (ConnectionError, TimeoutError):
                         gone = True
                     except (OSError, ValueError):
