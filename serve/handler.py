@@ -19,7 +19,7 @@ from serve.api import responses as responses_api
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
-from serve.api.anthropic import anthropic_collect, anthropic_events
+from serve.api.anthropic import anthropic_collect, anthropic_error, anthropic_events
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, ServerStarting)
@@ -504,6 +504,8 @@ def make_handler(target: Service | Router):
             self._json(503, {"error": {"type": "server_error", "message": str(e)}}, {"Retry-After": str(RETRY_AFTER_S)})
 
         def _json(self, code, obj, headers=None):
+            if code >= 400 and request_path(self.path).startswith("/v1/messages"):
+                obj = anthropic_error(code, obj["error"]["message"])
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.json(code, obj)
             if self.sse_open:
@@ -1086,7 +1088,7 @@ def make_handler(target: Service | Router):
             else:
                 text = f"model: {name}" if anthropic else f"The model '{name}' does not exist"
             if anthropic:
-                self._json(404, {"type": "error", "error": {"type": "not_found_error", "message": text}})
+                self._json(404, {"error": {"message": text}})
             else:
                 self._json(404, responses_error_body(text, "invalid_request_error", "model", "model_not_found"))
 

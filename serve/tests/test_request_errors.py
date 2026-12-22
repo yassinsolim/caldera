@@ -102,5 +102,20 @@ class BadValues(Case):
                 self.assertIn(self.post(path, body)[0], (200, 400))
 
 
+class AnthropicShape(Case):
+    def error(self, path, body):
+        status, text = self.post(path, body)
+        reply = json.loads(text)
+        self.assertEqual(reply["type"], "error", reply)
+        self.assertEqual(set(reply["error"]), {"type", "message"}, reply)
+        return status, reply["error"]["type"]
+
+    def test_errors_before_the_stream(self):
+        for path in (MESSAGES_API, COUNT):
+            with self.subTest(path=path):
+                self.assertEqual(self.error(path, {"messages": 1}), (400, "invalid_request_error"))
+                self.assertEqual(self.error(path, b"{"), (400, "invalid_request_error"))
+
+
 if __name__ == "__main__":
     unittest.main()
