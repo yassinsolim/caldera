@@ -28,6 +28,15 @@ BODIES = {CHAT: {"messages": MESSAGES, "max_tokens": 8}, COMPLETIONS: {"prompt":
           KOBOLD_STREAM: {"prompt": "hi", "max_length": 8}}
 
 
+class RoomEngine(MockEngine):
+    """The engine ends the reply after one token: the KV pool has no room for the conversation to grow."""
+    last = None
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
+        yield 65
+        self.last = {"finish": "room", "generated": 1, "prompt_tokens": len(ids)}
+
+
 class Case(unittest.TestCase):
     ENGINE = MockEngine
     SCRIPT = "Thinking.</think>answer"
@@ -115,6 +124,23 @@ class AnthropicShape(Case):
             with self.subTest(path=path):
                 self.assertEqual(self.error(path, {"messages": 1}), (400, "invalid_request_error"))
                 self.assertEqual(self.error(path, b"{"), (400, "invalid_request_error"))
+
+
+class NoRoom(Case):
+    ENGINE = RoomEngine
+
+    def test_a_reply_cut_for_room_is_an_error_on_every_api(self):
+        for path in (CHAT, MESSAGES_API, RESPONSES, COMPLETIONS, KOBOLD):
+            with self.subTest(path=path):
+                status, text = self.post(path, BODIES[path])
+                self.assertEqual(status, 500, text)
+                self.assertIn("no room for this conversation", json.loads(text)["error"]["message"])
+
+    def test_a_raw_stream_cut_for_room_ends_in_an_error(self):
+        for path in (COMPLETIONS, KOBOLD_STREAM):
+            with self.subTest(path=path):
+                _, text = self.post(path, {**BODIES[path], "stream": True})
+                self.assertIn("no room for this conversation", text)
 
 
 if __name__ == "__main__":

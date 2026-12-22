@@ -68,6 +68,12 @@ WRAP_SOFT_MAX = 32          # tokens a budget wrap that stops the engine softly 
 QUOTE_CONTINUE_MAX = 8      # markers the answer may end on inside a quote that the reply goes on past
 QUEUE_BEAT_S = 10.0         # a request waiting for the single turn sends a keep-alive this often
 KEEPALIVE_S = 10.0          # a stream quiet this long (a held-back tool argument) gets a keep-alive
+# why the engine ended a reply itself (its DONE line's finish), as the client is told: an error, not a short reply
+ENGINE_ENDED = {
+    "error": "the grammar allowed no token to continue the reply; the engine log has the state",
+    "room": "the KV pool had no room for this conversation to grow while every running request waited for room; "
+            "the conversation is kept, so asking again continues it",
+}
 # live tok/s is a windowed rate: a mean since the first token spikes at the start of an answer
 RATE_WINDOW_S = 2.0
 RATE_SAMPLES = 1024         # (time, generated) samples kept per request: the window at up to ~500 tok/s, one per token
@@ -2164,12 +2170,10 @@ class Service:
                                 st["decoded"] = (st.get("decoded") or 0) + int(run_last.get("generated") or 0)
                                 st["passes"] = (st.get("passes") or 0) + 1
                                 timed_last = run_last
-                        if isinstance(run_last, dict) and run_last is not engine_last0 and run_last.get("finish") in ("error", "room"):
-                            finish = "error"          # the engine ended the request itself
-                            err = ("the KV pool had no room for this conversation to grow while every running request "
-                                   "waited for room; the conversation is kept, so asking again continues it"
-                                   if run_last.get("finish") == "room" else
-                                   "the grammar allowed no token to continue the reply; the engine log has the state")
+                        if isinstance(run_last, dict) and run_last is not engine_last0 \
+                                and run_last.get("finish") in ENGINE_ENDED:
+                            finish = "error"
+                            err = ENGINE_ENDED[run_last["finish"]]
                             print(f"[server] error: engine reported {err}", flush=True)
                             raise EngineError(err)
                         if reused0 is None and isinstance(run_last, dict) and run_last is not engine_last0 \
@@ -2583,9 +2587,11 @@ class Service:
                                 st["window_tokens"] = (st.get("window_tokens") or 0) + n
                                 counted_last = run_last
                         if isinstance(run_last, dict) and run_last is not engine_last0 \
-                                and run_last.get("finish") == "error":
+                                and run_last.get("finish") in ENGINE_ENDED:
                             finish = "error"
-                            raise EngineError("the engine ended the request itself (the grammar allowed no token?)")
+                            err = ENGINE_ENDED[run_last["finish"]]
+                            print(f"[server] error: engine reported {err}", flush=True)
+                            raise EngineError(err)
                         if reused0 is None and isinstance(run_last, dict) and run_last is not engine_last0 \
                                 and run_last.get("reused") is not None:
                             reused0 = min(int(run_last["reused"]), len(ids))
