@@ -442,7 +442,8 @@ class ProcessEngine:
                 except OSError:
                     pass
                 self.log = None
-            raise EngineStartError(f"the engine could not be started: {e}", log) from e
+            # Windows' error leaves the file out
+            raise EngineStartError(f"the engine could not be started: {engine_bin}: {e.strerror or e}", log) from e
         frame_pipes(self.proc, sink is not None or bool(stamped))
         proc = self.proc
         self.err_pump = None

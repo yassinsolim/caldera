@@ -562,6 +562,17 @@ def image_url_host(text: str) -> str:
     return text.strip()
 
 
+def port_number(text: str) -> int:
+    """argparse type: a TCP port, 0..65535 (0: one the system picks)."""
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a port 0..65535, not {text!r}") from None
+    if not 0 <= n <= 65535:
+        raise argparse.ArgumentTypeError(f"expected a port 0..65535, not {n}")
+    return n
+
+
 def running_count(text: str) -> int:
     """argparse type: a whole number of request slots, 1..RUNNING_MAX."""
     try:
@@ -668,7 +679,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--script", action="append",
                     help="the mock engine's answer (default: a short greeting); given more than once, requests get "
                          "them in turn and the last one repeats")
-    ap.add_argument("--port", type=int, default=8080, help="the TCP port to listen on (default 8080)")
+    ap.add_argument("--port", type=port_number, default=8080, help="the TCP port to listen on (default 8080)")
     ap.add_argument("--gpu", help="the GPUs to use, as nvidia-smi numbers them: a number (0), a list whose first is the main "
                                   "card (0,1), or all (default: GPU 0 alone)")
     ap.add_argument("--gpu-mode", help="what the GPUs do together, required with two or more: peer (the main card runs every "
