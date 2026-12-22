@@ -1201,7 +1201,7 @@ class ProcessEngine:
                         stopped = True
                     if idle is not None:
                         idle()
-                    if time.monotonic() - beat >= 10.0:
+                    if time.monotonic() - beat >= self.BEAT_S:
                         beat = time.monotonic()
                         yield None
                     continue
@@ -1479,7 +1479,7 @@ class ProcessEngine:
                         self.slot_cv.wait(timeout=0.5)
                 if cancel.is_set():
                     return False
-                if time.monotonic() - beat >= 10.0:     # heartbeat every 10 s
+                if time.monotonic() - beat >= self.BEAT_S:
                     beat = time.monotonic()
                     yield None
         finally:
@@ -1499,6 +1499,7 @@ class ProcessEngine:
             self.slot_cv.notify_all()
         self.ctl.release()
 
+    BEAT_S = 10.0           # a waiting or silent request yields a None this often, which keeps its client's stream alive
     SOLO_AGAIN_MAX = 2      # times a request alone in a slot returns to the solo path
     SOLO_AGAIN_MIN_LEFT = 32  # ... and only with this many tokens still allowed
 
@@ -1687,12 +1688,12 @@ class ProcessEngine:
                             return
                         self._carry_run(carry, first, last0, False)
                         extra = list(out)                   # continues in a batch slot
-                ticket = None
+                ticket, beat = None, time.monotonic()
                 try:
                     while True:
                         if slot is None:
                             # prefer the slot holding this prompt's start, else the longest unused
-                            refresh = False
+                            refresh = quiet = False
                             with self.slot_cv:
                                 while True:
                                     if any(not self.slot_busy[b] and self.slot_held[b] > 0
@@ -1728,9 +1729,16 @@ class ProcessEngine:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
-                                    self.slot_cv.wait(timeout=10.0)
+                                    self.slot_cv.wait(timeout=1.0)
                                     if cancel.is_set():
                                         return
+                                    if time.monotonic() - beat >= self.BEAT_S:
+                                        quiet = True
+                                        break
+                            if quiet:                           # outside the lock; the ticket keeps its place in line
+                                beat = time.monotonic()
+                                yield None
+                                continue
                             if refresh:
                                 if not holding:
                                     ok = yield from self._take_control(cancel, size())
@@ -1818,7 +1826,7 @@ class ProcessEngine:
                                     if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         break
                                     self.slot_cv.wait(timeout=1.0)
-                                if time.monotonic() - beat >= 10.0:
+                                if time.monotonic() - beat >= self.BEAT_S:
                                     beat = time.monotonic()
                                     yield None
                             if cancel.is_set():
@@ -1873,7 +1881,7 @@ class ProcessEngine:
                         if cancel.is_set() and not stop_sent:
                             self._send(f"BSTOP {slot}")
                             stop_sent = True
-                        if time.monotonic() - beat >= 10.0:
+                        if time.monotonic() - beat >= self.BEAT_S:
                             beat = time.monotonic()
                             yield None
                         continue
@@ -2193,7 +2201,7 @@ class ProcessEngine:
                     soft_sent = True
                 if cancel.is_set():
                     return
-                wait = 10.0
+                wait = self.BEAT_S
                 if allow > 0:
                     wait = min(wait, allow - (time.monotonic() - heard))
                     if wait <= 0:
@@ -2207,9 +2215,9 @@ class ProcessEngine:
                         return
                     if allow > 0 and time.monotonic() - heard >= allow:
                         continue                          # enforce the expired deadline before another heartbeat
-                    if time.monotonic() - beat >= 10.0:
+                    if time.monotonic() - beat >= self.BEAT_S:
                         beat = time.monotonic()
-                        yield None                        # 10 s heartbeat
+                        yield None
                     continue
                 if line is _WAKE:
                     continue
