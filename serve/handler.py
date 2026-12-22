@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import select
@@ -801,7 +800,7 @@ def make_handler(target: Service | Router):
                             if v is not None:
                                 if isinstance(v, bool) or not isinstance(v, (int, float)):
                                     raise ValueError(f"{field}: a number or null")
-                                if not math.isfinite(v):
+                                if not _num(v):
                                     raise ValueError(f"{field}: a finite number or null")
                                 if v < 0:
                                     raise ValueError(f"{field}: a non-negative number or null")
@@ -924,11 +923,12 @@ def make_handler(target: Service | Router):
                     self._json(e.status, responses_error_body(str(e)))
                 else:
                     self._json(e.status, {"error": {"type": "invalid_request_error", "message": str(e)}})
-            except ValueError as e:
+            except (ValueError, RecursionError) as e:
+                text = "the request is nested too deeply" if isinstance(e, RecursionError) else str(e)
                 if path == "/v1/responses":
-                    self._json(400, responses_error_body(str(e)))
+                    self._json(400, responses_error_body(text))
                 else:
-                    self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": text}})
             except ModelBusy as e:
                 self._json(409, {"error": {"type": "model_busy", "message": str(e)}})
             except ServerStarting as e:
@@ -1409,8 +1409,8 @@ def make_handler(target: Service | Router):
                     # koboldcpp reads a range of 0 as the whole context; the engine's cap is the window max
                     s["penalty_last_n"] = PENALTY_WINDOW_MAX
                 dr = g("dynatemp_range")
-                if dr is not None and _num(dr) and float(dr) > 0 and "dynatemp_min" not in s:
-                    temp = float(g("temperature") or 1.0)
+                temp = g("temperature") or 1.0
+                if _num(dr) and dr > 0 and _num(temp) and "dynatemp_min" not in s:
                     s["dynatemp_min"] = max(0.0, temp - float(dr))
                     s["dynatemp_max"] = max(0.0, temp + float(dr))
             lo, hi = s.get("dynatemp_min"), s.get("dynatemp_max")
@@ -1538,7 +1538,10 @@ def make_handler(target: Service | Router):
             prompt = req.get("prompt")
             if not isinstance(prompt, str):
                 raise ValueError("prompt: a string")
-            max_new = int(req.get("max_length") or 0)
+            try:
+                max_new = int(req.get("max_length") or 0)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"max_length: expected an integer, not {req['max_length']!r}") from None
             sampling = self._sampling_from_raw(req, kobold=True)
             spec = self._request_grammar(req)
             if spec is not None:

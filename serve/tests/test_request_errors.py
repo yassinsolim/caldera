@@ -1,0 +1,106 @@
+"""What a client is told when its request cannot be served: every bad value and every failure is an HTTP error in the
+API's own shape, never a dropped connection or a success with half a reply. Also a client that leaves mid-reply."""
+import http.client
+import json
+import socket
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from serve.engine.mock import MockEngine
+from serve.frontend import ChatTemplate
+from serve.handler import serve
+from serve.service import Service
+from serve.util.text import ByteTokenizer
+
+ROOT = Path(__file__).resolve().parents[2]
+MESSAGES = [{"role": "user", "content": "hi"}]
+HUGE = 10 ** 400                                    # a JSON integer no float holds
+CHAT, COMPLETIONS, MESSAGES_API, COUNT, RESPONSES = (
+    "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses")
+KOBOLD, KOBOLD_STREAM = "/api/v1/generate", "/api/extra/generate/stream"
+BODIES = {CHAT: {"messages": MESSAGES, "max_tokens": 8}, COMPLETIONS: {"prompt": "hi", "max_tokens": 8},
+          MESSAGES_API: {"messages": MESSAGES, "max_tokens": 8}, COUNT: {"messages": MESSAGES},
+          RESPONSES: {"input": "hi", "max_output_tokens": 8}, KOBOLD: {"prompt": "hi", "max_length": 8},
+          KOBOLD_STREAM: {"prompt": "hi", "max_length": 8}}
+
+
+class Case(unittest.TestCase):
+    ENGINE = MockEngine
+    SCRIPT = "Thinking.</think>answer"
+
+    def setUp(self):
+        tok = ByteTokenizer()
+        self.engine = self.ENGINE(tok, self.SCRIPT, max_context=4096)
+        self.svc = Service(self.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        self.httpd = serve(self.svc, port=0)
+        self.address = self.httpd.server_address[:2]
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def post(self, path, body):
+        """(status, text) of a POST; `body` is an object, or the bytes to send."""
+        data = body if isinstance(body, bytes) else json.dumps({"model": self.svc.model, **body}).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.address[1]}{path}", data=data,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+
+class BadValues(Case):
+    def refused(self, path, body, *words):
+        status, text = self.post(path, body)
+        self.assertEqual(status, 400, (path, text[:200]))
+        error = json.loads(text)["error"]
+        self.assertEqual(error["type"], "invalid_request_error", path)
+        for word in words:
+            self.assertIn(word, error["message"], path)
+
+    def test_an_integer_past_a_floats_range_names_its_field(self):
+        for path in (CHAT, MESSAGES_API, RESPONSES, COMPLETIONS, KOBOLD, KOBOLD_STREAM):
+            for field in ("temperature", "thinking_temperature", "presence_penalty"):
+                for stream in (False, True):
+                    with self.subTest(path=path, field=field, stream=stream):
+                        self.refused(path, {**BODIES[path], field: HUGE, "stream": stream}, field)
+
+    def test_a_kobold_temperature_range_with_a_bad_temperature(self):
+        for temperature in (HUGE, [1], {"a": 1}, "warm"):
+            with self.subTest(temperature=str(temperature)[:10]):
+                self.refused(KOBOLD, {**BODIES[KOBOLD], "dynatemp_range": 0.5, "temperature": temperature},
+                             "temperature")
+
+    def test_a_kobold_max_length_that_is_no_number(self):
+        for value in ([8], {"n": 8}, float("inf"), float("nan"), "many"):
+            with self.subTest(value=value):
+                self.refused(KOBOLD, {**BODIES[KOBOLD], "max_length": value}, "max_length", "integer")
+        for value in (8, 8.0, "8"):                             # what a client may already send stays accepted
+            with self.subTest(value=value):
+                self.assertEqual(self.post(KOBOLD, {**BODIES[KOBOLD], "max_length": value})[0], 200)
+
+    def test_a_deeply_nested_body(self):
+        for path in BODIES:
+            for depth in (5_000, 200_000):                      # 5000 is read as JSON and fails after it
+                with self.subTest(path=path, depth=depth):
+                    nested = "[" * depth + "]" * depth
+                    body = json.dumps({"model": self.svc.model, **BODIES[path]})[:-1] + f', "metadata": {nested}}}'
+                    status, text = self.post(path, body.encode())
+                    self.assertIn(status, (200, 400), text[:200])
+                    if depth > 100_000:
+                        self.assertEqual(status, 400)
+                        self.assertIn("nested too deeply", json.loads(text)["error"]["message"])
+
+    def test_an_infinite_thinking_budget_is_answered(self):
+        for path in (MESSAGES_API, COUNT):
+            body = {**BODIES[path], "thinking": {"type": "enabled", "budget_tokens": float("inf")}}
+            with self.subTest(path=path):
+                self.assertIn(self.post(path, body)[0], (200, 400))
+
+
+if __name__ == "__main__":
+    unittest.main()

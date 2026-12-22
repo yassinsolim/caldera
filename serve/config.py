@@ -393,11 +393,12 @@ def model_line(name: str, width: int, items: list[str]) -> str:
 
 
 def _num(v):
-    if isinstance(v, bool):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         return False
-    if isinstance(v, int):
-        return True
-    return isinstance(v, float) and math.isfinite(v)
+    try:
+        return math.isfinite(v)
+    except OverflowError:                       # an integer past a float's range
+        return False
 
 
 def _whole(v):
