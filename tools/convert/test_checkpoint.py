@@ -115,6 +115,35 @@ class Nvfp4RepackTest(unittest.TestCase):
 GDN = 2 * S.GDN_K_HEADS * S.GDN_HEAD + S.GDN_V_HEADS * S.GDN_HEAD      # q, k, then the value channels
 
 
+class CheckpointMtpFiniteTest(unittest.TestCase):
+    def test_a_non_finite_value_is_refused(self):
+        def write(root, bad=None, dt="BF16", code=0):
+            p = "mtp.layers.0.mlp.experts."
+            tensors = {"mtp.fc_hidden.weight": (dt, (1, 32)), "mtp.fc.weight": (dt, (1, 32)),
+                       p + "gate_up_proj": ("BF16", (1, 128, 64)), p + "down_proj": ("BF16", (1, 64, 64))}
+            out = {}
+            for name, (t, shape) in tensors.items():
+                raw = np.zeros(shape, "<u4" if t == "F32" else "<u2")
+                raw.flat[3] = code if name == bad else 0
+                out[name] = (t, shape, raw.tobytes())
+            write_safetensors(root / "model-00001-of-00001.safetensors", out)
+            return C.CheckpointMtp(C.Checkpoint(root))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config.json").write_text(json.dumps({
+                "text_config": {"hidden_size": 64, "moe_intermediate_size": 64, "num_experts": 1}}), encoding="utf-8")
+            list(write(root).dense_chunks())
+            self.assertEqual(sum(map(len, write(root).expert_chunks())), write(root).expert_bytes)
+            for name, dt, code in (("mtp.fc_hidden.weight", "BF16", 0x7FC0), ("mtp.fc.weight", "BF16", 0xFF80),
+                                   ("mtp.fc.weight", "F32", 0xFFFFFFFF)):
+                with self.subTest(name=name, dtype=dt), self.assertRaisesRegex(S.ConvertError, f"{name} has a non-finite"):
+                    list(write(root, name, dt, code).dense_chunks())
+            for role in ("gate_up_proj", "down_proj"):
+                with self.subTest(role), self.assertRaisesRegex(S.ConvertError, "expert 0 has a non-finite"):
+                    list(write(root, f"mtp.layers.0.mlp.experts.{role}", code=0x7FC0).expert_chunks())
+
+
 class CheckpointMtpHashTest(unittest.TestCase):
     def test_hash_tracks_tensor_bytes_and_matches_the_manifest_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -515,6 +544,19 @@ class TruncationTest(unittest.TestCase):
             p.write_bytes(full[:5])
             with self.assertRaises(S.ConvertError):
                 S.read_safetensors_header(p)
+            p.write_bytes(struct.pack("<Q", 5) + b"{nope")
+            with self.assertRaisesRegex(S.ConvertError, "not a safetensors file"):
+                S.read_safetensors_header(p)
+
+    def test_a_byte_range_that_is_not_its_shapes_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "x.safetensors"
+            for shape, raw in (((4, 2), b"\1" * 8), ((2,), b"\1" * 8)):   # short: read on into b; long: a tail nobody reads
+                write_safetensors(p, {"a": ("BF16", shape, raw), "b": ("BF16", (4,), b"\2" * 8)})
+                with self.assertRaisesRegex(S.ConvertError, "a in x.safetensors holds 8 bytes"):
+                    S.read_safetensors_header(p)
+            write_safetensors(p, {"a": ("BF16", (), b"\1" * 2), "b": ("F32", (0, 4), b""), "c": ("F8_E8M0", (3,), b"\3" * 3)})
+            self.assertEqual(list(S.read_safetensors_header(p)[0]), ["a", "b", "c"])
 
 
 class TokenizerKvTest(unittest.TestCase):

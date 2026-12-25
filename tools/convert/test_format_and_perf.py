@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import struct
 import sys
 import tempfile
 import unittest
@@ -15,10 +16,11 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import checkpoint as C  # noqa: E402
 import checkpoint_deepseek41 as D  # noqa: E402
+import convert  # noqa: E402
 import model_sections as S  # noqa: E402
-from gguf_reader import GGUFFile  # noqa: E402
+from gguf_reader import GGUFFile, TensorInfo  # noqa: E402
 from gguf_writer import GGUFWriter  # noqa: E402
-from model_file import HEADER_BYTES, ModelFile, ModelWriter, append_section, undo_append  # noqa: E402
+from model_file import ENTRY, HEADER, HEADER_BYTES, MAX_SECTIONS, SECTION_ALIGN, ModelFile, ModelWriter, append_section, undo_append  # noqa: E402
 
 
 # ---- verbatim reference implementations prior to lossless perf optimizations
@@ -200,6 +202,53 @@ class GgufWriterUtf8Test(unittest.TestCase):
                 got = np.frombuffer(f.read(arr.nbytes), dtype="<f4")
             np.testing.assert_array_equal(got, arr)
 
+    def test_a_header_cut_inside_its_last_string_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "x-00001-of-00002.gguf"   # a first shard often holds the metadata alone
+            w = GGUFWriter()
+            w.add("general.architecture", "qwen4exp")
+            w.add("tokenizer.chat_template", "{{ messages }}")
+            w.write(p)
+            raw = p.read_bytes()
+            end = raw.index(b"{{ messages }}") + len(b"{{ messages }}")
+            p.write_bytes(raw[:end])
+            self.assertEqual(GGUFFile(p).metadata["tokenizer.chat_template"], "{{ messages }}")
+            for cut in (end - 3, 60, 10, 2):
+                p.write_bytes(raw[:cut])
+                with self.assertRaisesRegex(ValueError, "truncated"):
+                    GGUFFile(p)
+
+    def test_a_header_the_engine_refuses_is_refused(self):
+        def string(s: bytes) -> bytes:
+            return struct.pack("<Q", len(s)) + s
+
+        def tensor(n_dims: int) -> bytes:
+            return string(b"t") + struct.pack(f"<I{n_dims}QIQ", n_dims, *([1] * n_dims), 0, 0)
+
+        cases = {
+            "a length past the end of the file": (0, 1, struct.pack("<Q", 1 << 62), "truncated"),
+            "an array past the end of the file": (0, 1, string(b"k") + struct.pack("<IIQ", 9, 10, 1 << 60), "truncated"),
+            "an unknown value type": (0, 1, string(b"k") + struct.pack("<I", 99), "value type 99"),
+            "a tensor without dimensions": (1, 0, tensor(0), "t has 0 dimensions"),
+            "a tensor of five dimensions": (1, 0, tensor(5), "t has 5 dimensions"),
+            "a negative alignment": (0, 1, string(b"general.alignment") + struct.pack("<Ii", 5, -32), "alignment is -32"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "x.gguf"
+            for label, (n_tensors, n_kv, body, want) in cases.items():
+                p.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, n_tensors, n_kv) + body)
+                with self.subTest(label):
+                    with self.assertRaisesRegex(ValueError, want):
+                        GGUFFile(p)
+                    with self.assertRaisesRegex(S.ConvertError, want):
+                        S.SourceModel([p])
+                    with self.assertRaisesRegex(SystemExit, want):
+                        convert.source_architecture(p)
+
+    def test_rows_that_are_not_whole_blocks_have_no_size(self):
+        self.assertEqual(TensorInfo("t", [256, 8], 14, "Q6_K", 0).expected_bytes(), 8 * 210)
+        self.assertIsNone(TensorInfo("t", [32, 8], 14, "Q6_K", 0).expected_bytes())   # 256 values, but no whole row of blocks
+
 
 class ModelFileAppendUndoTest(unittest.TestCase):
     def _make_pack(self, path: Path, payload: bytes, meta: bytes) -> None:
@@ -207,6 +256,28 @@ class ModelFileAppendUndoTest(unittest.TestCase):
         w.add_bytes("dense", payload)
         w.add_bytes("meta", meta)
         w.close()
+
+    def test_a_table_the_engine_refuses_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / "model.basalt"
+            self._make_pack(pack, b"A" * 1024, b"{}")
+            good = pack.read_bytes()
+            name, off, size, digest, pad = ENTRY.unpack_from(good, HEADER.size)
+            self.assertEqual((off, size), (SECTION_ALIGN, 1024))
+            for bad_off, bad_size in ((off, 1 << 40), (off, (1 << 64) - off), (off + 4096, 16), (0, 16), (1 << 40, 0)):
+                raw = bytearray(good)
+                ENTRY.pack_into(raw, HEADER.size, name, bad_off, bad_size, digest, pad)
+                pack.write_bytes(raw)
+                with self.subTest(off=bad_off, size=bad_size), self.assertRaisesRegex(ValueError, "'dense' lies outside"):
+                    ModelFile(str(pack))
+            magic, version, _, file_bytes, reserved = HEADER.unpack_from(good)
+            pack.write_bytes(HEADER.pack(magic, version, MAX_SECTIONS + 1, file_bytes, reserved) + good[HEADER.size:])
+            with self.assertRaisesRegex(ValueError, "section table is too long"):
+                ModelFile(str(pack))
+            for cut in (0, 20, HEADER.size):
+                pack.write_bytes(good[:cut])
+                with self.subTest(cut=cut), self.assertRaisesRegex(ValueError, "too short"):
+                    ModelFile(str(pack))
 
     def test_append_mid_copy_failure_truncates_and_stays_appendable(self):
         with tempfile.TemporaryDirectory() as tmp:

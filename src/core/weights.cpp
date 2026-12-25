@@ -380,6 +380,17 @@ bool WeightTable::load(const PackFiles& pack, void* arena_base, uint64_t arena_b
                 err = buf;
                 bad = true;
             }
+            if (c == Conv::Copy && r.src_bytes != r.dst_bytes) {
+                err = r.name + ": a copied tensor is " + std::to_string(r.src_bytes) + " B in the file but " +
+                      std::to_string(r.dst_bytes) + " B in the arena";
+                bad = true;
+            }
+            if (!bad && (!mul_u64(row_elems, r.kind == WeightKind::F32 ? 4 : 2, want_dst) || r.dst_bytes != want_dst)) {
+                // the layout checks compare shapes, so a short row would be read past its end
+                err = r.name + ": holds " + std::to_string(r.dst_bytes) + " B, which is not the size of its " +
+                      std::to_string(row_elems) + " elements";
+                bad = true;
+            }
             segs[n_segs++] = Seg{0, r.src_bytes, 0, r.dst_bytes, c};
         }
         for (int i = 0; i < n_segs && !bad; ++i) {

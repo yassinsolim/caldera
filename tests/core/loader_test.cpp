@@ -7,6 +7,7 @@
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/mapped_table.hpp"
 #include "basalt/core/ram_table.hpp"
+#include "basalt/core/weights.hpp"
 #include "basalt/log.hpp"
 
 #include "basalt/kernels/f16_bits.hpp"
@@ -1051,6 +1052,31 @@ void pinned_fallback(const TestFile& f) {
     std::filesystem::remove(path, ec);
 }
 
+// a dense index row that is copied as it is has one size, the one its shape gives: with two, the read runs past the row
+// in the arena or leaves its tail unset; with too few bytes for the shape, a kernel reads into the next tensor
+void copied_row_sizes(const TestFile& f) {
+    const std::string index = f.path + ".index";
+    struct Row { int kind, src, dst, ne0; bool ok; };   // kind 2 is F32, 0, 4 and 5 are 16-bit floats
+    for (const Row r : {Row{2, 64, 64, 16, true}, Row{2, 128, 64, 16, false}, Row{2, 32, 64, 16, false},
+                        Row{2, 64, 64, 4096, false}, Row{4, 64, 64, 32, true}, Row{4, 64, 64, 4096, false},
+                        Row{5, 64, 64, 32, true}, Row{5, 64, 64, 4096, false}, Row{0, 64, 64, 32, true},
+                        Row{0, 64, 64, 4096, false}}) {
+        std::ofstream(index, std::ios::binary) << "# align 64 pool 64 tensors 1\nw 0 " << r.kind << " 0 " << r.src << " 0 "
+                                               << r.dst << ' ' << r.ne0 << " 1 0 0 1 0 0 0 0 0 0 0\n";
+        PackFiles pack;
+        pack.index = FileRange(index);
+        pack.files[0] = FileRange(f.path);
+        std::vector<uint8_t> arena(64);
+        LoadPlan plan;
+        WeightTable table;
+        std::string err;
+        const bool ok = table.load(pack, arena.data(), arena.size(), err, nullptr, false, &plan);
+        check(ok == r.ok, "copied row: loads only when both sizes are the shape's");
+    }
+    std::error_code ec;
+    std::filesystem::remove(index, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1073,6 +1099,7 @@ int main() {
     device(f);
     pinned_fallback(f);
     cards_first(f);
+    copied_row_sizes(f);
     std::printf("loader_test: %s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }

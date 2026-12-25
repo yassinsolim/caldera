@@ -327,6 +327,9 @@ bool is_reserved_name(const std::string& name) {
 }
 
 const int kMaxPatternDepth = 100;
+const size_t kMaxExcludedName = 1000;   // not_strings nests one group per character, within the parser's group limit
+const size_t kMaxAllOfDepth = 256;
+const int kMaxVisitDepth = 200;         // the JSON reader's nesting limit; $ref and allOf nodes below it are visited later
 
 bool non_literal(char c) {
     switch (c) {
@@ -491,7 +494,10 @@ struct SchemaConverter::Impl {
     bool dotall;
     std::map<std::string, std::string> rules;
     std::unordered_map<const SchemaNode*, std::string> ref_rule_names;
+    std::unordered_map<const SchemaNode*, std::string> all_of_rule_names;   // empty until a second visit reserves a name
     std::unordered_set<std::string> reserved_ref_names;
+    std::vector<std::pair<const SchemaNode*, std::string>> deferred;   // nodes to visit later and their reserved rule names
+    int visit_depth = 0;
     std::vector<std::string> errors;
     std::vector<std::string> warnings;
     std::vector<uint32_t> excl_tag_pts;
@@ -894,6 +900,10 @@ struct SchemaConverter::Impl {
         for (const auto& s : strings) {
             std::string q = JsonValue::quote(s);
             encoded.push_back(q.substr(1, q.size() - 2));
+            if (encoded.back().size() > kMaxExcludedName) {
+                errors.push_back("property name is too long");
+                return "";
+            }
         }
         Trie trie(encoded);
 
@@ -994,6 +1004,15 @@ struct SchemaConverter::Impl {
         return out.str();
     }
 
+    std::string reserve_rule_name(const std::string& base) {
+        std::string chosen = base;
+        for (int suffix = 0; rules.find(chosen) != rules.end() || reserved_ref_names.count(chosen); ++suffix) {
+            chosen = base + std::to_string(suffix);
+        }
+        reserved_ref_names.insert(chosen);
+        return chosen;
+    }
+
     std::string resolve_ref(const SchemaNode& schema) {
         if (!schema.target) {
             errors.push_back("Unresolved $ref " + schema.ref);
@@ -1004,18 +1023,12 @@ struct SchemaConverter::Impl {
 
         auto it = schema.ref.find('#');
         std::string ref_fragment = it != std::string::npos ? schema.ref.substr(it + 1) : schema.ref;
-        std::string base = "ref" + sanitize(ref_fragment);
-        std::string chosen = base;
-        if (rules.find(chosen) != rules.end() || reserved_ref_names.count(chosen)) {
-            int suffix = 0;
-            while (rules.find(base + std::to_string(suffix)) != rules.end() ||
-                   reserved_ref_names.count(base + std::to_string(suffix))) {
-                ++suffix;
-            }
-            chosen = base + std::to_string(suffix);
-        }
+        const std::string chosen = reserve_rule_name("ref" + sanitize(ref_fragment));
         ref_rule_names[schema.target] = chosen;
-        reserved_ref_names.insert(chosen);
+        if (visit_depth > kMaxVisitDepth) {
+            deferred.emplace_back(schema.target, chosen);
+            return chosen;
+        }
         std::string actual = visit(*schema.target, chosen);
         ref_rule_names[schema.target] = actual;
         if (actual != chosen) reserved_ref_names.erase(chosen);
@@ -1149,26 +1162,21 @@ struct SchemaConverter::Impl {
             rule += " (";
             if (!required_kv_rules.empty()) rule += " \",\" space ( ";
 
-            std::function<std::string(size_t, bool)> get_recursive_refs = [&](size_t idx, bool first_is_optional) {
-                std::string res;
-                if (idx >= optional_props.size()) return res;
-                const OptProp& p = optional_props[idx];
-                std::string comma_ref = "( \",\" space " + p.kv_rule + " )";
-                if (first_is_optional) {
-                    res = comma_ref + (p.is_additional ? "*" : "?");
-                } else {
-                    res = p.kv_rule + (p.is_additional ? " " + comma_ref + "*" : "");
-                }
-                if (idx + 1 < optional_props.size()) {
-                    res += " " + add_rule(name + (name.empty() ? "" : "-") + p.name + "-rest",
-                                          get_recursive_refs(idx + 1, true));
-                }
-                return res;
-            };
+            // rest_rules[i]: property i and every later one, each optional. Built from the last property backwards.
+            const size_t n = optional_props.size();
+            const auto comma_ref = [&](size_t i) { return "( \",\" space " + optional_props[i].kv_rule + " )"; };
+            std::vector<std::string> rest_rules(n);
+            for (size_t i = n; --i > 0;) {
+                rest_rules[i] = add_rule(name + (name.empty() ? "" : "-") + optional_props[i - 1].name + "-rest",
+                                         comma_ref(i) + (optional_props[i].is_additional ? "*" : "?") +
+                                             (i + 1 < n ? " " + rest_rules[i + 1] : ""));
+            }
 
-            for (size_t i = 0; i < optional_props.size(); i++) {
+            for (size_t i = 0; i < n; i++) {
                 if (i > 0) rule += " | ";
-                rule += get_recursive_refs(i, false);
+                rule += optional_props[i].kv_rule;
+                if (optional_props[i].is_additional) rule += " " + comma_ref(i) + "*";
+                if (i + 1 < n) rule += " " + rest_rules[i + 1];
             }
             if (!required_kv_rules.empty()) rule += " )";
             rule += " )?";
@@ -1219,6 +1227,24 @@ struct SchemaConverter::Impl {
             return visit(*schema.children[0], name);
         }
 
+        // Flattening copies the properties of a $ref branch, so a recursive type leads back to this node. The second
+        // visit reserves a rule name, the ones inside and after it refer to that rule.
+        const auto shared = all_of_rule_names.find(&schema);
+        if (shared != all_of_rule_names.end() && !shared->second.empty()) return shared->second;
+        if (visit_depth > kMaxVisitDepth) {
+            deferred.emplace_back(&schema, reserve_rule_name("all-of"));
+            return deferred.back().second;
+        }
+        const auto [entry, first_visit] = all_of_rule_names.try_emplace(&schema);
+        if (first_visit) return flatten_all_of(schema, name, rule_name);
+        const std::string reserved = entry->second = reserve_rule_name(sanitize(rule_name));
+        const std::string actual = flatten_all_of(schema, reserved, reserved);
+        if (actual != reserved) add_rule(reserved, actual);
+        return reserved;
+    }
+
+    // The rule for the intersection of two or more allOf branches.
+    std::string flatten_all_of(const SchemaNode& schema, const std::string& name, const std::string& rule_name) {
         std::unordered_set<const SchemaNode*> active{&schema};
         std::unordered_set<std::string> required;
         std::vector<std::pair<std::string, const SchemaNode*>> properties;
@@ -1230,6 +1256,10 @@ struct SchemaConverter::Impl {
         std::vector<const SchemaNode*> other_branches;
 
         std::function<void(const SchemaNode&, bool)> add_component = [&](const SchemaNode& comp, bool is_required) {
+            if (active.size() >= kMaxAllOfDepth) {
+                errors.push_back("allOf is nested too deep");
+                return;
+            }
             if (!active.insert(&comp).second) {
                 errors.push_back("Cyclic $ref in allOf");
                 saw_cycle = true;
@@ -1389,6 +1419,10 @@ struct SchemaConverter::Impl {
     }
 
     std::string visit(const SchemaNode& schema, const std::string& name) {
+        struct DepthGuard {
+            int& depth;
+            ~DepthGuard() { --depth; }
+        } guard{++visit_depth};
         std::string rule_name = is_reserved_name(name) ? name + "-" : name.empty() ? "root" : name;
         std::string sub_name = name + (name.empty() ? "" : "-");
 
@@ -1552,14 +1586,23 @@ std::string SchemaConverter::add_schema(const std::string& name, const SchemaNod
         Impl& impl;
         ScopeClear(Impl& i) : impl(i) {
             impl.ref_rule_names.clear();
+            impl.all_of_rule_names.clear();
             impl.reserved_ref_names.clear();
         }
         ~ScopeClear() {
             impl.ref_rule_names.clear();
+            impl.all_of_rule_names.clear();
             impl.reserved_ref_names.clear();
         }
     } scope(*impl_);
-    return impl_->visit(schema, name == "root" ? "" : name);
+    const std::string rule = impl_->visit(schema, name == "root" ? "" : name);
+    while (!impl_->deferred.empty()) {
+        const auto [target, reserved] = std::move(impl_->deferred.back());
+        impl_->deferred.pop_back();
+        const std::string actual = impl_->visit(*target, reserved);
+        if (actual != reserved) impl_->add_rule(reserved, actual);
+    }
+    return rule;
 }
 
 void SchemaConverter::set_excluded_string_tag(const std::string& tag) {

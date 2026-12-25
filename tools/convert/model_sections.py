@@ -47,18 +47,31 @@ def stage_pack(out: pathlib.Path) -> tuple[pathlib.Path, ModelWriter]:
 
 
 def publish_pack(partial: pathlib.Path, out: pathlib.Path, force: bool) -> None:
-    """Publish a complete pack atomically and respect --force even when another writer finished first."""
+    """Publish a complete pack atomically and respect --force even when another writer finished first. A pack that
+    cannot take its name stays under the partial one: it may be hours of work."""
     try:
         if force:
             os.replace(partial, out)
         elif os.name == "nt":
             os.rename(partial, out)             # Windows refuses to replace an existing destination
         else:
-            os.link(partial, out)               # create the destination name only if it is still absent
+            try:
+                os.link(partial, out)           # create the destination name only if it is still absent
+            except FileExistsError:
+                raise
+            except OSError:                     # no hard links here (exFAT, FAT, some network mounts): claim the name first
+                os.close(os.open(out, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                try:
+                    os.replace(partial, out)
+                except OSError:                 # the empty claim would make the next run refuse the name
+                    out.unlink(missing_ok=True)
+                    raise
     except FileExistsError:
-        raise SystemExit(f"convert: {out} exists (use --force to overwrite)") from None
-    finally:
         partial.unlink(missing_ok=True)
+        raise SystemExit(f"convert: {out} exists (use --force to overwrite)") from None
+    except OSError as e:
+        raise SystemExit(f"convert: cannot write {out} ({e.strerror}); the finished pack is {partial}") from None
+    partial.unlink(missing_ok=True)
 
 
 FLOAT = {"BF16", "F32", "F16"}
@@ -121,7 +134,10 @@ class SourceModel:
             `size_of(name, tensor)`: the bytes the tensor occupies (default: the GGUF block geometry), which for an
             Engram table of type 43 (264 bytes a 256-value row) is not what the geometry says."""
         self.paths = [pathlib.Path(p) for p in paths]
-        self.files = [GGUFFile(p) for p in self.paths]
+        try:
+            self.files = [GGUFFile(p) for p in self.paths]
+        except ValueError as e:
+            raise ConvertError(str(e)) from None
         self.sizes = [p.stat().st_size for p in self.paths]
         check_split(self.files)
         arch_name = self.files[0].metadata.get("general.architecture")
@@ -802,8 +818,15 @@ def _ple_job(args):
     return fp8_rows_to_iq4_nl(raw, scale) if quant == "iq4_nl" else fp8_rows_to_q8_0(raw, scale)
 
 
+ITEMSIZE = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U64": 8, "U32": 4,
+            "U16": 2, "U8": 1, "BOOL": 1, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1}   # safetensors dtypes -> bytes per value
+
+
 def read_safetensors_header(path):
-    """(header, offset of the data) of a safetensors file; refuses a file shorter than its header says."""
+    """(header, offset of the data) of a safetensors file; refuses a file shorter than its header says, and a tensor
+    whose byte range is not its shape's worth of values: the readers take counts from the shapes, so a short tensor
+    would be read on into the one stored after it."""
+    path = pathlib.Path(path)
     size = os.path.getsize(path)
     with open(path, "rb") as f:
         raw = f.read(8)
@@ -812,7 +835,10 @@ def read_safetensors_header(path):
         n = struct.unpack("<Q", raw)[0]
         if 8 + n > size:
             raise ConvertError(f"{path}: truncated, the header alone ({n} bytes) is past the end of the file")
-        head = json.loads(f.read(n))
+        try:
+            head = json.loads(f.read(n))
+        except ValueError:
+            raise ConvertError(f"{path}: not a safetensors file") from None
     end = 0
     for k, v in head.items():
         if k == "__metadata__":
@@ -820,6 +846,10 @@ def read_safetensors_header(path):
         a, b = v["data_offsets"]
         if not 0 <= a <= b:
             raise ConvertError(f"{path}: {k} has bad data offsets {a}..{b}")
+        if v["dtype"] in ITEMSIZE:
+            want = ITEMSIZE[v["dtype"]] * math.prod(v["shape"])
+            if b - a != want:
+                raise ConvertError(f"{k} in {path.name} holds {b - a} bytes, but {v['dtype']} {v['shape']} is {want}")
         end = max(end, b)
     if 8 + n + end > size:
         raise ConvertError(f"{path}: truncated, its header covers {8 + n + end} bytes but the file has {size}")

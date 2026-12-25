@@ -226,7 +226,7 @@ def check_dspark(path: Path) -> None:
         die(f"missing input: {path}")
     try:
         g = GGUFFile(path)
-    except (ValueError, KeyError, struct.error) as e:
+    except ValueError as e:
         die(f"{path}: {e}")
     if g.metadata.get("general.architecture") != "dflash":
         die(f"{path} is not a DSpark (dflash) drafter GGUF")
@@ -861,7 +861,10 @@ def export_tokenizer(first_gguf: Path, out_dir: Path) -> list[Path]:
 def source_architecture(first_gguf: Path) -> str | None:
     """`general.architecture` from the first shard's header."""
     from gguf_reader import GGUFFile
-    return GGUFFile(first_gguf).metadata.get("general.architecture")
+    try:
+        return GGUFFile(first_gguf).metadata.get("general.architecture")
+    except ValueError as e:
+        die(str(e))
 
 
 def source_tensors(model: S.SourceModel, own_sections=()):
@@ -1646,7 +1649,6 @@ def from_exl3(a) -> None:
     import checkpoint as C
     import exl3_checkpoint as E
     out, src = Path(a.out), Path(a.sections_from)
-    partial = Path(str(out) + ".partial")
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
     if src is not None and not src.is_file():
@@ -1704,9 +1706,7 @@ def from_exl3(a) -> None:
     mtp_lost = mtp_lost_matrices(base, base_meta)
     if mtp_lost:
         print(mtp_lost_note(src.name), flush=True)
-    if partial.exists():
-        partial.unlink()
-    w = ModelWriter(str(partial))
+    partial, w = S.stage_pack(out)
     job = Job(w)
     replaced = ("experts", "experts.layout", "meta", "dense", "dense.index", "gguf", "hc8") + EXL3_DROPPED_SECTIONS
     if mtp_lost:
@@ -1800,7 +1800,7 @@ def from_exl3(a) -> None:
             except OSError:
                 pass
             partial.unlink(missing_ok=True)
-    os.replace(partial, out)
+    S.publish_pack(partial, out, a.force)
     print(f"done: {len(job.rows)} sections, {out.stat().st_size / (1 << 30):.3f} GiB, {time.time() - job.t0:.1f} s -> {out}")
 
 

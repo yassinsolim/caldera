@@ -80,6 +80,22 @@ static void test_object() {
     CHECK(open && ok(open, R"({"x":1,"y":2})") && !pre(open, R"({"x":"1")"));
     auto any = build(R"({"type":"object"})");
     CHECK(any && ok(any, R"({"x":[1,{"y":null}]})"));
+    // an open object excludes its declared names character by character: a long name still works, one past the
+    // limit is an error instead of a stack overflow
+    const auto long_name = [](size_t n) {
+        return R"({"type":"object","properties":{")" + std::string(n, 'a') +
+               R"(":{"type":"integer"}},"additionalProperties":{"type":"null"}})";
+    };
+    auto excluded = build(long_name(1000));
+    CHECK(excluded && ok(excluded, "{\"" + std::string(1000, 'a') + "\":1}") &&
+          !pre(excluded, "{\"" + std::string(1000, 'a') + "\":null") && ok(excluded, "{\"" + std::string(999, 'a') + "\":null}"));
+    std::string err;
+    CHECK(json_schema_to_gbnf(long_name(100000), err).empty() && err.find("too long") != std::string::npos);
+    // thousands of optional properties cost no stack
+    std::string many = R"({"type":"object","properties":{"p0":{"type":"null"})";
+    for (int i = 1; i < 10000; ++i) many += ",\"p" + std::to_string(i) + "\":{\"type\":\"null\"}";
+    auto optional = build(many + "}}");
+    CHECK(optional && ok(optional, R"({"p0":null,"p5000":null,"p9999":null})") && !pre(optional, R"({"p2":null,"p1")"));
 }
 
 static void test_array_nested() {
@@ -101,9 +117,34 @@ static void test_ref() {
     // a recursive reference
     auto tree = build(R"({"$ref":"#/definitions/node","definitions":{"node":{"type":"object","properties":{"v":{"type":"integer"},"kids":{"type":"array","items":{"$ref":"#/definitions/node"}}},"required":["v"]}}})");
     CHECK(tree && ok(tree, R"({"v":1,"kids":[{"v":2},{"v":3,"kids":[{"v":4}]}]})") && !pre(tree, R"({"v":1,"kids":[{"kids")"));
+    // the same through allOf, which copies the properties of the referenced type in place
+    auto list = build(R"({"$ref":"#/$defs/node","$defs":{"node":{"type":"object","properties":{"v":{"type":"integer"},"next":{"allOf":[{"$ref":"#/$defs/node"},{"type":"object"}]}},"required":["v"]}}})");
+    CHECK(list && ok(list, R"({"v":1,"next":{"v":2,"next":{"v":3,"next":{"v":4,"next":{"v":5}}}}})") &&
+          !pre(list, R"({"v":1,"next":{"v":2,"next":{"v":3,"next":{"next")") && !pre(list, R"({"v":1,"next":[)"));
+    auto spaced = build(R"({"$ref":"#/$defs/a b","$defs":{"a b":{"type":"object","properties":{"next node":{"allOf":[{"$ref":"#/$defs/a b"},{"type":"object"}]}}}}})");
+    CHECK(spaced && ok(spaced, R"({"next node":{"next node":{"next node":{"next node":{}}}}})") &&
+          !pre(spaced, R"({"next node":{"next node":{"next node":{"next node":[)"));
     std::string err;
     CHECK(json_schema_to_gbnf(R"({"$ref":"#/nope"})", err).empty() && !err.empty());
     CHECK(json_schema_to_gbnf("{", err).empty());
+    // the length of a reference chain d0 -> d1 -> ... costs no stack, bare or through an object per link
+    const auto chain = [](const std::string& before, const std::string& after) {
+        std::string s = R"({"$ref":"#/$defs/d0","$defs":{)";
+        for (int i = 0; i < 10000; ++i) {
+            s += "\"d" + std::to_string(i) + "\":" + before + "{\"$ref\":\"#/$defs/d" + std::to_string(i + 1) + "\"}" + after + ",";
+        }
+        return s + R"("d10000":{"type":"integer"}}})";
+    };
+    auto bare = build(chain("", ""));
+    CHECK(bare && ok(bare, "12") && !pre(bare, "\"x"));
+    auto objects = build(chain(R"({"type":"object","properties":{"k":)", R"(},"required":["k"]})"));
+    std::string text = "1";
+    for (int i = 0; i < 10000; ++i) text = "{\"k\":" + text + "}";
+    CHECK(objects && ok(objects, text) && !pre(objects, "{\"k\":1"));
+    CHECK(json_schema_to_gbnf(chain(R"({"allOf":[)", R"(,{"type":"object"}]})"), err).empty() &&
+          err.find("nested too deep") != std::string::npos);
+    auto flattened = build(chain(R"({"type":"object","properties":{"k":{"allOf":[)", R"(,{}]}},"required":["k"]})"));
+    CHECK(flattened && ok(flattened, text) && !pre(flattened, "{\"k\":1"));
 }
 
 static const char* kTools = R"([
