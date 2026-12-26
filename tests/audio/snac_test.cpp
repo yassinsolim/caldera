@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
@@ -213,8 +214,8 @@ void test_synthetic_snac_forward() {
 }
 
 void test_gguf_audio_codec_loader() {
-    // Build a minimal GGUF v3 file with small SNAC weights in /tmp and load via FileRange.
-    const std::string path = "/tmp/snac_test_codec.gguf";
+    // Build a minimal GGUF v3 file with small SNAC weights in the temp directory and load via FileRange.
+    const std::string path = (std::filesystem::temp_directory_path() / "snac_test_codec.gguf").string();
     std::vector<uint8_t> buf;
     auto push_bytes = [&](const void* p, size_t n) {
         const auto* b = static_cast<const uint8_t*>(p);

@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -65,7 +66,7 @@ struct GgufBuilder {
     }
 
     std::string write_temp(const std::string& tag) const {
-        std::string path = "/tmp/llama_qwen3_cfg_" + tag + ".gguf";
+        std::string path = (std::filesystem::temp_directory_path() / ("llama_qwen3_cfg_" + tag + ".gguf")).string();
         std::vector<uint8_t> buf;
         buf.push_back('G');
         buf.push_back('G');
