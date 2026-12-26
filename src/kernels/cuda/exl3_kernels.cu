@@ -2010,18 +2010,18 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
 #pragma unroll
                 for (int m = 0; m < 16; ++m) {
                     const int r_loc = 4 * m + j;
-                    const int r = nb * kHad + half_out * kDqHalf + r_loc;
-                    const float val = (half_out == 0 ? (v_top[m] + v_bot[m]) : (v_top[m] - v_bot[m]))
-                                    * sc * __half2float(svh[r]);
-                    sm[dq_sm_idx(r_loc, k)] = val;
+                    const float val = (half_out == 0 ? (v_top[m] + v_bot[m]) : (v_top[m] - v_bot[m])) * sc;
+                    sm[r_loc * 128 + k] = val;
                 }
                 lds_barrier_exl3_gfx11();
 #pragma unroll
                 for (int r_loc = warp; r_loc < kDqHalf; r_loc += nwarps) {
-                    const float v0 = sm[dq_sm_idx(r_loc, lane * 4 + 0)];
-                    const float v1 = sm[dq_sm_idx(r_loc, lane * 4 + 1)];
-                    const float v2 = sm[dq_sm_idx(r_loc, lane * 4 + 2)];
-                    const float v3 = sm[dq_sm_idx(r_loc, lane * 4 + 3)];
+                    const float sv = __half2float(svh[nb * kHad + half_out * kDqHalf + r_loc]);
+                    const float4 vf = *reinterpret_cast<const float4*>(&sm[r_loc * 128 + lane * 4]);
+                    const float v0 = vf.x * sv;
+                    const float v1 = vf.y * sv;
+                    const float v2 = vf.z * sv;
+                    const float v3 = vf.w * sv;
                     float amax = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
                     {
                         uint32_t u = __float_as_uint(amax);
