@@ -576,10 +576,11 @@ template <bool Q8>
 void launch_sdsa_attend(const float* q, int64_t ld_q, const int32_t* pos, const int32_t* sel, int rows, int heads,
                         int top_k, float scale, const SdsaCache& c, int64_t max_keys, void* scratch, float* out,
                         bk::Q81Fm* out_q8, void* stream, const uint8_t* const* row_kv) {
-    if (rows <= 0) return;
+    if (rows <= 0 || heads <= 0) return;
     if (heads > kSdsaMaxHeads) throw std::runtime_error("mistral5 sdsa_attend: too many heads");
     const int chunks = attn_chunks(top_k, max_keys);
     const int slice = std::min(rows, kAttnSlice);
+    const int h_groups = (heads + kAttnHeads - 1) / kAttnHeads;
     Part* parts = static_cast<Part*>(scratch);
     float* outs = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(scratch) +
                                            (((size_t) slice * chunks * kSdsaMaxHeads * sizeof(Part) + 255) & ~(size_t) 255));
@@ -587,7 +588,7 @@ void launch_sdsa_attend(const float* q, int64_t ld_q, const int32_t* pos, const 
     const int64_t cs = kv_stride(c);
     for (int r0 = 0; r0 < rows; r0 += slice) {
         const int n = std::min(slice, rows - r0);
-        const dim3 agrid((unsigned) chunks, (unsigned) n);
+        const dim3 agrid((unsigned) chunks, (unsigned) n, (unsigned) h_groups);
         switch (c.fmt) {
             case KvFmt::Fp8:
                 bk::launch_pdl(attend_kernel<KvFmt::Fp8>, agrid, dim3(kAttnThreads), 0, st, q, ld_q, pos, sel, heads, top_k,
@@ -709,22 +710,23 @@ size_t attn_scratch_bytes(int rows, int heads, int top_k, int64_t max_keys) {
 
 void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const int32_t* sel, int rows, int heads, int top_k,
                       float scale, const SdsaCache& c, float* out, void* stream) {
-    if (rows <= 0) return;
+    if (rows <= 0 || heads <= 0) return;
     if (heads > kSdsaMaxHeads) throw std::runtime_error("mistral5 sdsa_attend_rows: too many heads");
     const cudaStream_t st = (cudaStream_t) stream;
     const int64_t cs = kv_stride(c);
+    const dim3 grid((unsigned) rows, 1, (unsigned) ((heads + kAttnHeads - 1) / kAttnHeads));
     switch (c.fmt) {
         case KvFmt::Fp8:
-            attend_rows_kernel<KvFmt::Fp8><<<(unsigned) rows, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
-                                                                                     c.kv, cs, out, 0);
+            attend_rows_kernel<KvFmt::Fp8><<<grid, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
+                                                                        c.kv, cs, out, 0);
             break;
         case KvFmt::Int8:
-            attend_rows_kernel<KvFmt::Int8><<<(unsigned) rows, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
-                                                                                      c.kv, cs, out, 0);
+            attend_rows_kernel<KvFmt::Int8><<<grid, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
+                                                                         c.kv, cs, out, 0);
             break;
         case KvFmt::Bf16:
-            attend_rows_kernel<KvFmt::Bf16><<<(unsigned) rows, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
-                                                                                      c.kv, cs, out, 0);
+            attend_rows_kernel<KvFmt::Bf16><<<grid, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
+                                                                         c.kv, cs, out, 0);
             break;
     }
     check("sdsa_attend_rows");

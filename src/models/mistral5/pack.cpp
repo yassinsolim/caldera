@@ -80,6 +80,8 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.gdp.heads = (int) num("gdp.head_count");
     g.gdp.n = (int) num("gdp.householder_count");
     g.gdp.conv = (int) num("gdp.conv_kernel");
+    if (const Json* j = kv->get("mistral5.gdp.decay_lower_bound"); j && j->is_number())
+        g.gdp.decay_lower_bound = (float) j->num();
     const int gk = (int) num("gdp.key_length"), gv = (int) num("gdp.value_length");
     const int streams = (int) num("residual.stream_count");
     g.max_forget = (float) num("residual.max_forget");
@@ -88,6 +90,14 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.n_ff_exp = (int) num("expert_feed_forward_length");
     g.n_latent = (int) num("expert_latent_length");
     g.routed_scale = (float) num("expert_weights_scale");
+    if (const Json* j = kv->get("mistral5.expert_router_bias_space"); j && j->is_string()) {
+        if (j->s == "logit") g.router_bias_in_logit_space = true;
+        else if (j->s == "score") g.router_bias_in_logit_space = false;
+        else {
+            err = path + ": meta.gguf_kv mistral5.expert_router_bias_space must be 'score' or 'logit'";
+            return false;
+        }
+    }
     g.clamp = (float) num("activation_clamp");
     g.mtp_layers = (int) opt("nextn_predict_layers", 0);
     g.mtp_depth = (int) opt("nextn_depth", 0);

@@ -21,6 +21,8 @@ struct RouterArgs {
     int k = 6;                        ///< at most 16
     float weight_scale = 1.5f;        ///< multiplies the normalised weights
     RouterGate gate = RouterGate::SqrtSoftplus;
+    /// When true, add `bias` to logits before applying the gate function for top-k selection; weights still use unbiased s.
+    bool bias_in_logit_space = false;
     /// --route-prior (opt-in, changes the output): above 0, an expert `held` holds is chosen on s + bias + `prior`; the
     /// weights stay the unbiased s of the chosen, normalised as above.  0 = the plain router, bit for bit.
     float prior = 0.0f;

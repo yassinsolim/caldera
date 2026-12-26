@@ -211,11 +211,12 @@ struct SelectScratch {
 // kPrior (--route-prior): the experts `held` holds gain `prior` on the score the rank is taken from; their weights stay s.
 template <bool kPrior>
 __device__ void router_select_token(const float* __restrict__ logits, const float* __restrict__ bias, int n_expert,
-                                    int k, float scale, int gate, int32_t* __restrict__ ids, float* __restrict__ weights,
-                                    SelectScratch& sh, const ResidentTabs& held, float prior) {
+                                    int k, float scale, int gate, bool bias_in_logit_space, int32_t* __restrict__ ids,
+                                    float* __restrict__ weights, SelectScratch& sh, const ResidentTabs& held, float prior) {
     const int e = threadIdx.x, lane = e & 31, warp = e >> 5, nw = n_expert >> 5;
-    float s = score(logits[e], gate);
-    float b = bias ? s + bias[e] : s;
+    const float logit = logits[e];
+    float s = score(logit, gate);
+    float b = bias ? (bias_in_logit_space ? score(logit + bias[e], gate) : s + bias[e]) : s;
     if (kPrior && held.held(e)) b += prior;
     if (isnan(b)) { b = -INFINITY; s = 0.f; }
     float m = b;
@@ -283,14 +284,14 @@ __device__ void router_select_token(const float* __restrict__ logits, const floa
 
 template <bool kPrior>
 __global__ void router_select_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int n_expert,
-                                     int k, float scale, int gate, int32_t* __restrict__ ids, float* __restrict__ weights,
-                                     ResidentTabs held, float prior) {
+                                     int k, float scale, int gate, bool bias_in_logit_space, int32_t* __restrict__ ids,
+                                     float* __restrict__ weights, ResidentTabs held, float prior) {
     pdl_wait();
     pdl_launch_dependents();
     __shared__ SelectScratch sh;
     const int t = blockIdx.x;
-    router_select_token<kPrior>(logits + (size_t) t * n_expert, bias, n_expert, k, scale, gate, ids + (size_t) t * k,
-                                weights + (size_t) t * k, sh, held, prior);
+    router_select_token<kPrior>(logits + (size_t) t * n_expert, bias, n_expert, k, scale, gate, bias_in_logit_space,
+                                ids + (size_t) t * k, weights + (size_t) t * k, sh, held, prior);
 }
 
 // G gate rows per block for n_embd == 2304 (576 float4s = 2 * 256 + 64) with PDL overlap: a block reads its tokens'
@@ -362,7 +363,8 @@ router_logits_2304_kernel(const float* __restrict__ x, const float* __restrict__
 template <int NE>
 __global__ void __launch_bounds__(128)
 router_select_warp_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int n_tokens, int k,
-                          float scale, int gate, int32_t* __restrict__ ids, float* __restrict__ weights) {
+                          float scale, int gate, bool bias_in_logit_space, int32_t* __restrict__ ids,
+                          float* __restrict__ weights) {
     constexpr int EP = NE / 32;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int t = blockIdx.x * 4 + warp;
@@ -376,8 +378,9 @@ router_select_warp_kernel(const float* __restrict__ logits, const float* __restr
     float s[EP], b[EP];
 #pragma unroll
     for (int j = 0; j < EP; ++j) {
-        s[j] = score(tl[lane + 32 * j], gate);
-        b[j] = bias ? s[j] + bias_reg[j] : s[j];
+        const float logit = tl[lane + 32 * j];
+        s[j] = score(logit, gate);
+        b[j] = bias ? (bias_in_logit_space ? score(logit + bias_reg[j], gate) : s[j] + bias_reg[j]) : s[j];
         if (isnan(b[j])) { b[j] = -INFINITY; s[j] = 0.f; }
     }
     unsigned used = 0u;
@@ -520,16 +523,16 @@ void router_select(const float* logits, const float* bias, int n_tokens, const R
     cudaStream_t st = (cudaStream_t) stream;
     if (a.prior > 0.0f && a.held.n > 0)
         launch_pdl(router_select_kernel<true>, dim3(n_tokens), dim3(a.n_expert), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
-                   (int) a.gate, ids, weights, a.held, a.prior);
+                   (int) a.gate, a.bias_in_logit_space, ids, weights, a.held, a.prior);
     else if (a.n_expert == 128)
         launch_pdl(router_select_warp_kernel<128>, dim3((n_tokens + 3) / 4), dim3(128), 0, st, logits, bias, n_tokens, a.k, a.weight_scale,
-                   (int) a.gate, ids, weights);
+                   (int) a.gate, a.bias_in_logit_space, ids, weights);
     else if (a.n_expert == 256)
         launch_pdl(router_select_warp_kernel<256>, dim3((n_tokens + 3) / 4), dim3(128), 0, st, logits, bias, n_tokens, a.k, a.weight_scale,
-                   (int) a.gate, ids, weights);
+                   (int) a.gate, a.bias_in_logit_space, ids, weights);
     else
         launch_pdl(router_select_kernel<false>, dim3(n_tokens), dim3(a.n_expert), 0, st, logits, bias, a.n_expert, a.k, a.weight_scale,
-                   (int) a.gate, ids, weights, a.held, 0.0f);
+                   (int) a.gate, a.bias_in_logit_space, ids, weights, a.held, 0.0f);
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 
