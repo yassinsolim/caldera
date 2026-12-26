@@ -53,7 +53,7 @@ template <typename T> size_t bad(const T* a, const T* b, size_t n) {
     for (size_t i = 0; i < n; ++i) c += std::memcmp(&x[i], &y[i], sizeof(T)) != 0;
     return c;
 }
-uint16_t f16(float x) { __half h = __float2half(x); uint16_t b; std::memcpy(&b, &h, 2); return b; }
+uint16_t f16(float x) { return k::f16_from_f32(x); }
 
 constexpr int NSLOT = 8, NL = 2, MAXROWS = k::kQsaSegMaxRows, MAX_CELLS = 6144;
 const k::QsaShapes S_ = k::qsa_real_shapes();

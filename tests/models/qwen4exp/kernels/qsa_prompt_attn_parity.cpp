@@ -54,8 +54,8 @@ template <typename T> T* up(const std::vector<T>& h) {
     ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "upload");
     return d;
 }
-float h2f(uint16_t b) { __half h; *reinterpret_cast<uint16_t*>(&h) = b; return __half2float(h); }
-uint16_t f2h(float f) { __half h = __float2half(f); return *reinterpret_cast<uint16_t*>(&h); }
+float h2f(uint16_t b) { return basalt::kernels::f32_from_f16(b); }
+uint16_t f2h(float f) { return basalt::kernels::f16_from_f32(f); }
 
 // 64-bit FNV-1a over the buffer's bytes: the output must survive kernel changes bit-identically
 uint64_t fnv1a(const void* p, size_t bytes) {
@@ -348,11 +348,7 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
         ck(cudaMemcpy(gb.data(), d_b, gb.size() * 2, cudaMemcpyDeviceToHost), "down");
         const auto nonfinite16 = [](const std::vector<uint16_t>& v) {
             size_t k = 0;
-            for (uint16_t b : v) {
-                __half h;
-                *reinterpret_cast<uint16_t*>(&h) = b;
-                k += std::isfinite(__half2float(h)) ? 0 : 1;
-            }
+            for (uint16_t b : v) k += std::isfinite(h2f(b)) ? 0 : 1;
             return k;
         };
         const size_t bad_ga = nonfinite16(ga), bad_gb = nonfinite16(gb);

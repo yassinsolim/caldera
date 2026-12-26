@@ -48,7 +48,7 @@ template <typename T> std::vector<T> down(const T* d, size_t n) {
     ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
     return h;
 }
-uint16_t f16(float x) { __half h = __float2half(x); uint16_t b; std::memcpy(&b, &h, 2); return b; }
+uint16_t f16(float x) { return k::f16_from_f32(x); }
 }  // namespace
 
 int main(int argc, char** argv) {
