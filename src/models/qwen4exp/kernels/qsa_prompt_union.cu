@@ -945,6 +945,380 @@ __global__ void __launch_bounds__(256, 1)
     }
 }
 
+#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
+template <bool Q8, bool GATE, bool BF>
+__global__ void __launch_bounds__(256, 1)
+    union_attn_gfx103_kernel(const void* __restrict__ q, QsaAttnPools p, const UnionTile* __restrict__ tiles, int n_q,
+                      int n_kv_heads, int page_size, float* __restrict__ attn, const void* __restrict__ qfull,
+                      uint16_t* __restrict__ o16, RowQ rq) {
+    using S = UnionSmem<Q8>;
+    constexpr int N = S::N;
+    extern __shared__ __align__(16) unsigned char smem_raw[];
+    S& s = *reinterpret_cast<S*>(smem_raw);
+    const int group = (int) gridDim.x - 1 - (int) blockIdx.x, head = blockIdx.y;
+    const UnionTile& tile = tiles[group];
+    const int count = tile.count;
+    if (count == UFALLBACK) return;
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5, gid = lane >> 2, lid = lane & 3;
+    const int qi = group * UQ + warp;
+    const bool live = qi < n_q && ((tile.live >> warp) & 1u);
+    const int n_head = n_kv_heads * UHEADS;
+    const int end = count * 4;
+
+#if 1
+    // RDNA3/4: skip qf_w[16] (saves 64 VGPRs + 1 barrier, eliminates gfx1201 VGPR spills) and read L1-cached Q on the fly in QK.
+    using wmma_v8f16 = _Float16 __attribute__((ext_vector_type(8)));
+    using wmma_v8f32 = float __attribute__((ext_vector_type(8)));
+    const int l_h = lane & 7, l_g = lane >> 3;
+    const size_t q_row_base_103 = (qi < n_q) ? (((size_t) qi * n_head + head * UHEADS + l_h) * 256) : 0;
+#else
+    // queries: FP16 rows (query, head) swizzled, then B fragments in registers
+    for (int i = t; i < UQ * UHEADS * 32; i += 256) {
+        const int row = i / 32, d = (i % 32) * 8, qq = group * UQ + row / UHEADS, h = row % UHEADS;
+        uint4 v = make_uint4(0, 0, 0, 0);
+        if (qq < n_q) {
+            const size_t at = ((size_t) qq * n_head + head * UHEADS + h) * 256 + d;
+            if constexpr (BF) {
+                const uint4 r = __ldg(reinterpret_cast<const uint4*>(static_cast<const uint16_t*>(q) + at));
+                v = make_uint4(pack_h2(bf_lo(r.x), bf_hi(r.x)), pack_h2(bf_lo(r.y), bf_hi(r.y)),
+                               pack_h2(bf_lo(r.z), bf_hi(r.z)), pack_h2(bf_lo(r.w), bf_hi(r.w)));
+            } else {
+                const float4* src = reinterpret_cast<const float4*>(static_cast<const float*>(q) + at);
+                const float4 x = __ldg(src), y = __ldg(src + 1);
+                v = make_uint4(pack_h2(x.x, x.y), pack_h2(x.z, x.w), pack_h2(y.x, y.y), pack_h2(y.z, y.w));
+            }
+        }
+        *reinterpret_cast<uint4*>(s.queries + row * 256 + swz(row, d)) = v;
+    }
+    __syncthreads();
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    using wmma_v8f16 = _Float16 __attribute__((ext_vector_type(8)));
+    using wmma_v8f32 = float __attribute__((ext_vector_type(8)));
+    const int l_col = lane & 15, l_half = lane >> 4;
+    wmma_v8f16 qf_w[16];
+#pragma unroll
+    for (int k = 0; k < 16; ++k) {
+        const int r = warp * 8 + (l_col & 7), d = k * 16 + l_half * 8;
+        qf_w[k] = *reinterpret_cast<const wmma_v8f16*>(s.queries + r * 256 + swz(r, d));
+    }
+#else
+    unsigned qf[16][2];
+#pragma unroll
+    for (int k = 0; k < 16; ++k) {
+        const int r = warp * 8 + (lane & 7), d = k * 16 + ((lane >> 3) & 1) * 8;
+        ldsm_x2(qf[k][0], qf[k][1], saddr(s.queries + r * 256 + swz(r, d)));
+    }
+#endif
+#endif
+    __syncthreads();
+
+    const int8_t* kq = p.k_q;
+    const int8_t* vq = p.v_q;
+    const uint16_t* ksc = p.k_scale;
+    const uint16_t* vsc = p.v_scale;
+    const uint16_t* kh = p.k_pool;
+    const uint16_t* vh = p.v_pool;
+
+    // rows and membership of the stage starting at union key `start`: fetched a stage ahead into registers (the
+    // union's entry, then the page table: dependent loads), published at the stage's turn
+    struct Rows {
+        unsigned m;
+        int row[4];
+    };
+    auto fetch = [&](int start) {
+        Rows f{0u, {-1, -1, -1, -1}};
+        if (t < N / 4) {
+            const int e = start / 4 + t;
+            int id = -1;
+            if (e < count) {
+                const UnionBlock b = tile.blocks[e];
+                id = b.id;
+                f.m = b.membership;
+            }
+#pragma unroll
+            for (int r = 0; r < 4; ++r)
+                if (id >= 0 && ((f.m >> (8 * r)) & 0xffu)) {
+                    const int cell = id * 4 + r;
+                    const int page = __ldg(p.page_table + cell / page_size);
+                    f.row[r] = (page * n_kv_heads + head) * page_size + (cell % page_size);
+                }
+        }
+        return f;
+    };
+    auto publish = [&](const Rows& f) {
+        if (t < N / 4) {
+            s.mask[t] = f.m;
+#pragma unroll
+            for (int r = 0; r < 4; ++r) s.rows[t * 4 + r] = f.row[r];
+        }
+        __syncthreads();
+    };
+    // Q8: codes and scales into the packed slot; FP16: rows into dec (K first half, V second)
+    auto stage = [&](bool key) {
+        if constexpr (Q8) {
+            const int8_t* codes = key ? kq : vq;
+            const uint16_t* sc = key ? ksc : vsc;
+            for (int i = t; i < N * 16; i += 256) {
+                const int row = i / 16, c = i % 16;
+                const long long r = s.rows[row];
+                uint8_t* dst = s.c.codes + row * 256 + c * 16;
+                if (r >= 0) cp16(dst, codes + (size_t) r * 256 + c * 16);
+                else *reinterpret_cast<uint4*>(dst) = make_uint4(0, 0, 0, 0);
+            }
+            if (t < N) {
+                const long long r = s.rows[t];
+                if (r >= 0) cp8(s.c.scales + t * 4, sc + (size_t) r * 4);
+                else *reinterpret_cast<uint2*>(s.c.scales + t * 4) = make_uint2(0, 0);
+            }
+        } else {
+            const uint16_t* pool = key ? kh : vh;
+            uint16_t* base = s.c.dec + (key ? 0 : N * 256);
+            for (int i = t; i < N * 32; i += 256) {
+                const int row = i / 32, d = (i % 32) * 8;
+                const long long r = s.rows[row];
+                uint16_t* dst = base + row * 256 + swz(row, d);
+                if (r >= 0) cp16(dst, pool + (size_t) r * 256 + d);
+                else *reinterpret_cast<uint4*>(dst) = make_uint4(0, 0, 0, 0);
+            }
+        }
+    };
+    // Q8: the packed codes times their per-64 scale, as FP16, into dec (exact codes 1024 + (c + 128) - 1152)
+    auto expand = [&]() {
+        if constexpr (Q8) {
+            for (int i = t; i < N * 32; i += 256) {
+                const int row = i / 32, d = (i % 32) * 8;
+                const uint2 packed = *reinterpret_cast<const uint2*>(s.c.codes + row * 256 + d);
+                // a group saved before the write clamp holds inf: inf * 0 is a NaN, so the scale reads as 0
+                const __half sc0 = __ushort_as_half(s.c.scales[row * 4 + d / 64]);
+                const __half sc = (__hisinf(sc0) || __hisnan(sc0)) ? __ushort_as_half(0) : sc0;
+                const __half2 sc2 = __halves2half2(sc, sc);
+                unsigned out[4];
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const unsigned word = (j < 2 ? packed.x : packed.y) ^ 0x80808080u;
+                    const unsigned b = __byte_perm(word, 0x64646464u, (j & 1) ? 0x4342 : 0x4140);
+                    const unsigned bias = 0x64806480u;
+                    const __half2 codes = __hsub2(*reinterpret_cast<const __half2*>(&b),
+                                                  *reinterpret_cast<const __half2*>(&bias));
+                    const __half2 v = __hmul2(codes, sc2);
+                    out[j] = *reinterpret_cast<const unsigned*>(&v);
+                }
+                *reinterpret_cast<uint4*>(s.c.dec + row * 256 + swz(row, d)) = make_uint4(out[0], out[1], out[2], out[3]);
+            }
+            __syncthreads();
+        }
+    };
+#if 1
+    // Bank-conflict-free transposed V layout [d=0..255][r=0..63] for gfx11 PV: turns 16 scalar ds_load_u16 into 2 uint4 ds_read_b128.
+    auto swz_v = [](int d, int r) -> int {
+        return r ^ ((d & 7) << 3);
+    };
+    auto expand_v_T = [&]() {
+        if constexpr (Q8) {
+            const int d = t;                // 0..255 (1 thread per d-column -> 0 extra VGPR spill)
+            const int sc_col = d >> 6;      // 0..3 (per-64 scale group)
+#pragma unroll 1
+            for (int r0 = 0; r0 < N; r0 += 8) {
+                uint16_t out[8];
+#pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    const int row = r0 + j;
+                    const int8_t code = static_cast<int8_t>(s.c.codes[row * 256 + d]);
+                    const __half sc0 = __ushort_as_half(s.c.scales[row * 4 + sc_col]);
+                    const __half sc = (__hisinf(sc0) || __hisnan(sc0)) ? __ushort_as_half(0) : sc0;
+                    out[j] = __half_as_ushort(__hmul(__short2half_rn((short) code), sc));
+                }
+                *reinterpret_cast<uint4*>(s.c.dec + d * N + swz_v(d, r0)) = *reinterpret_cast<const uint4*>(out);
+            }
+            __syncthreads();
+        }
+    };
+#endif
+
+    constexpr int NK_G = N / 4;
+    float acc[64];
+#pragma unroll
+    for (int i = 0; i < 64; ++i) acc[i] = 0.0f;
+    float mx = -INFINITY, smx = 0.0f, sum = 0.0f;
+    constexpr float scale = 1.4426950408889634f / 16.0f;
+    Rows ahead{};
+    if (end > 0) {
+        publish(fetch(0));
+        stage(true);
+        ahead = fetch(N);
+    }
+    for (int start = 0; start < end; start += N) {
+        __syncthreads();
+        expand();
+        stage(false);
+        const bool mine = __any_sync(0xffffffffu, lane < N / 4 && (s.mask[lane] & (0x01010101u << warp)));
+        float score[NK_G];
+#pragma unroll
+        for (int i = 0; i < NK_G; ++i) score[i] = mine ? 0.0f : -INFINITY;
+        if (mine) {
+#pragma unroll 1
+            for (int k = 0; k < 32; ++k) {
+                const int d = k * 8;
+                uint4 q_u4 = make_uint4(0, 0, 0, 0);
+                if (qi < n_q) {
+                    const size_t at = q_row_base_103 + d;
+                    if constexpr (BF) {
+                        const uint4 r0 = __ldg(reinterpret_cast<const uint4*>(static_cast<const uint16_t*>(q) + at));
+                        q_u4 = make_uint4(pack_h2(bf_lo(r0.x), bf_hi(r0.x)), pack_h2(bf_lo(r0.y), bf_hi(r0.y)),
+                                          pack_h2(bf_lo(r0.z), bf_hi(r0.z)), pack_h2(bf_lo(r0.w), bf_hi(r0.w)));
+                    } else {
+                        const float4* src = reinterpret_cast<const float4*>(static_cast<const float*>(q) + at);
+                        const float4 x0 = __ldg(src), y0 = __ldg(src + 1);
+                        q_u4 = make_uint4(pack_h2(x0.x, x0.y), pack_h2(x0.z, x0.w), pack_h2(y0.x, y0.y), pack_h2(y0.z, y0.w));
+                    }
+                }
+                const __half2* qh2 = reinterpret_cast<const __half2*>(&q_u4);
+                const float2 q0 = __half22float2(qh2[0]);
+                const float2 q1 = __half22float2(qh2[1]);
+                const float2 q2 = __half22float2(qh2[2]);
+                const float2 q3 = __half22float2(qh2[3]);
+#pragma unroll
+                for (int i = 0; i < NK_G; ++i) {
+                    const int r = l_g * NK_G + i;
+                    const uint4 k_u4 = *reinterpret_cast<const uint4*>(s.c.dec + r * 256 + swz(r, d));
+                    const __half2* kh2 = reinterpret_cast<const __half2*>(&k_u4);
+                    const float2 k0 = __half22float2(kh2[0]);
+                    const float2 k1 = __half22float2(kh2[1]);
+                    const float2 k2 = __half22float2(kh2[2]);
+                    const float2 k3 = __half22float2(kh2[3]);
+                    score[i] = fmaf(q0.x, k0.x, score[i]);
+                    score[i] = fmaf(q0.y, k0.y, score[i]);
+                    score[i] = fmaf(q1.x, k1.x, score[i]);
+                    score[i] = fmaf(q1.y, k1.y, score[i]);
+                    score[i] = fmaf(q2.x, k2.x, score[i]);
+                    score[i] = fmaf(q2.y, k2.y, score[i]);
+                    score[i] = fmaf(q3.x, k3.x, score[i]);
+                    score[i] = fmaf(q3.y, k3.y, score[i]);
+                }
+            }
+#pragma unroll
+            for (int i = 0; i < NK_G; ++i) {
+                const int r = l_g * NK_G + i;
+                if (!(s.mask[r / 4] & (1u << (8 * (r % 4) + warp)))) score[i] = -INFINITY;
+            }
+        }
+        __syncthreads();
+        if constexpr (Q8) expand_v_T();
+        else expand();
+        const uint16_t* vs = s.c.dec + (Q8 ? 0 : N * 256);
+        if (start + N < end) {
+            publish(ahead);
+            stage(true);
+            ahead = fetch(start + 2 * N);
+        }
+        if (!mine) continue;
+        float m = -INFINITY;
+#pragma unroll
+        for (int i = 0; i < NK_G; ++i) m = fmaxf(m, score[i]);
+        m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, 8));
+        m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, 16));
+        const float prev = mx;
+        mx = fmaxf(mx, m);
+        smx = mx == -INFINITY ? 0.0f : mx * scale;
+        const float alpha = ex2(__fmaf_rn(prev, scale, -smx));
+        float pr_f[NK_G];
+        float ts = 0.0f;
+#pragma unroll
+        for (int i = 0; i < NK_G; ++i) {
+            pr_f[i] = ex2(__fmaf_rn(score[i], scale, -smx));
+            ts += pr_f[i];
+        }
+        ts += __shfl_xor_sync(0xffffffffu, ts, 8);
+        ts += __shfl_xor_sync(0xffffffffu, ts, 16);
+        sum = __fmaf_rn(sum, alpha, ts);
+#pragma unroll
+        for (int i = 0; i < 64; ++i) acc[i] *= alpha;
+        uint32_t p_u[NK_G / 2];
+#pragma unroll
+        for (int i = 0; i < NK_G / 2; ++i) {
+            p_u[i] = pack_h2(pr_f[2 * i], pr_f[2 * i + 1]);
+        }
+        const int d_base = l_g * 64;
+#pragma unroll 1
+        for (int g_k = 0; g_k < 4; ++g_k) {
+            const int src_lane = (g_k << 3) | l_h;
+            uint32_t p_grp[NK_G / 2];
+#pragma unroll
+            for (int i = 0; i < NK_G / 2; ++i) {
+                p_grp[i] = __shfl_sync(0xffffffffu, p_u[i], src_lane);
+            }
+            const __half2* ph2 = reinterpret_cast<const __half2*>(p_grp);
+#pragma unroll
+            for (int i = 0; i < NK_G; ++i) {
+                const int r = g_k * NK_G + i;
+                const float2 p2 = __half22float2(ph2[i >> 1]);
+                const float pv = (i & 1) ? p2.y : p2.x;
+                if constexpr (!Q8) {
+#pragma unroll
+                    for (int db = 0; db < 8; ++db) {
+                        const int d = d_base + db * 8;
+                        const uint4 v_u4 = *reinterpret_cast<const uint4*>(vs + r * 256 + swz(r, d));
+                        const __half2* vh2 = reinterpret_cast<const __half2*>(&v_u4);
+#pragma unroll
+                        for (int j = 0; j < 4; ++j) {
+                            const float2 v2 = __half22float2(vh2[j]);
+                            acc[db * 8 + 2 * j + 0] = fmaf(pv, v2.x, acc[db * 8 + 2 * j + 0]);
+                            acc[db * 8 + 2 * j + 1] = fmaf(pv, v2.y, acc[db * 8 + 2 * j + 1]);
+                        }
+                    }
+                } else {
+#pragma unroll
+                    for (int db = 0; db < 8; ++db) {
+                        const int d = d_base + db * 8;
+#pragma unroll
+                        for (int j = 0; j < 8; ++j) {
+                            const uint16_t vu = vs[(d + j) * N + swz_v(d + j, r)];
+                            const float vf = __half2float(__ushort_as_half(vu));
+                            acc[db * 8 + j] = fmaf(pv, vf, acc[db * 8 + j]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    float pmax = 0.0f;
+    if (live) {
+        const float inv = sum > 0.0f ? 1.0f / sum : 0.0f;
+        const int h = head * UHEADS + l_h;
+        const int d_base = l_g * 64;
+        const size_t at_base = ((size_t) qi * n_head + h) * 256 + d_base;
+        if constexpr (GATE) {
+            const size_t gat_base = ((size_t) qi * n_head + h) * 512 + 256 + d_base;
+#pragma unroll
+            for (int i = 0; i < 64; ++i) {
+                float gv;
+                if constexpr (BF) {
+                    gv = bf_lo(static_cast<const uint16_t*>(qfull)[gat_base + i]);
+                } else {
+                    gv = static_cast<const float*>(qfull)[gat_base + i];
+                }
+                const __half gx = __float2half_rn((acc[i] * inv) * (1.0f / (1.0f + expf(-gv))));
+                pmax = fmaxf(pmax, fabsf(__half2float(gx)));
+                o16[at_base + i] = __half_as_ushort(gx);
+            }
+        } else {
+#pragma unroll
+            for (int i = 0; i < 64; ++i) {
+                attn[at_base + i] = acc[i] * inv;
+            }
+        }
+    }
+    if constexpr (GATE) {
+        if (rq.codes == nullptr) return;
+        pmax = basalt::prefill::i8::warp_amax(pmax);
+        if (lane == 0 && qi < n_q) rq.pamax[(size_t) qi * n_kv_heads + head] = pmax;
+        if (!rowq_last(rq, group * UQ, n_kv_heads)) return;
+        if (qi < n_q) rowq_emit(rq, o16, qi, n_kv_heads, lane, 32);
+    }
+}
+#endif
+
+
 // ---- the attention over a tile's union: one CTA per (tile, KV head), a warp per query ----
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 constexpr int UTHREADS_GFX12 = 128;   // 4 warps/CTA, 2 queries per warp -> 100% full 16x16x16 WMMA (16 cols = 2 queries x 8 heads)
@@ -2171,6 +2545,15 @@ static int qsa_union_arch() {
     return cached;
 }
 static bool qsa_union_is_gfx12() { return qsa_union_arch() != 0; }
+static bool qsa_union_is_gfx103() {
+    static int cached = -1;
+    if (cached >= 0) return cached != 0;
+    int dev = 0;
+    (void) cudaGetDevice(&dev);
+    cudaDeviceProp prop{};
+    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 10 && prop.minor == 3) ? 1 : 0;
+    return cached != 0;
+}
 template <bool Q8>
 static int union_smem_gfx12_bytes() {
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
@@ -2201,6 +2584,15 @@ bool union_attn_ready() {
                 cudaGetLastError();
                 return false;
             }
+#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
+            if (qsa_union_is_gfx103()) {
+                if (cudaFuncSetAttribute(union_attn_gfx103_kernel<Q8, GATE, BF>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                         (int) sizeof(UnionSmem<Q8>)) != cudaSuccess) {
+                    cudaGetLastError();
+                    return false;
+                }
+            }
+#endif
         }
         attr[dev].store(true, std::memory_order_release);
     }
@@ -2229,6 +2621,12 @@ bool launch_attn(const void* q, const QsaAttnPools& pools, const UnionTile* tile
             q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq);
     } else {
         const int bytes = (int) sizeof(UnionSmem<Q8>);
+#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
+        if (qsa_union_is_gfx103() && n_q > 64) {
+            union_attn_gfx103_kernel<Q8, GATE, BF><<<dim3((unsigned) groups, (unsigned) s.n_head_kv), 256, bytes, st>>>(
+                q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq);
+        } else
+#endif
         union_attn_kernel<Q8, GATE, BF><<<dim3((unsigned) groups, (unsigned) s.n_head_kv), 256, bytes, st>>>(
             q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq);
     }
