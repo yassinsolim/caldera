@@ -185,7 +185,10 @@ using wmma_v4i32   = int __attribute__((ext_vector_type(4)));
 using wmma_v8i32   = int __attribute__((ext_vector_type(8)));
 using wmma_v8f32   = float __attribute__((ext_vector_type(8)));
 using wmma_v16f16  = _Float16 __attribute__((ext_vector_type(16)));
-using wmma_v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+// ROCm 10.2 clang declares the wmma/fdot2 builtins with `short` ext_vector_type
+// operands; bit-identical to the previous __bf16 vectors (construction paths use
+// memcpy/reinterpret_cast only).
+using wmma_v16bf16 = short __attribute__((ext_vector_type(16)));
 
 __device__ __forceinline__ void wmma_unpack_f32_m16n8_gfx11(
     const wmma_v8f32& acc, float& d0, float& d1, float& d2, float& d3) {
@@ -296,7 +299,7 @@ using wmma_v2i32  = int __attribute__((ext_vector_type(2)));
 using wmma_v8i32  = int __attribute__((ext_vector_type(8)));
 using wmma_v8f32  = float __attribute__((ext_vector_type(8)));
 using wmma_v8f16  = _Float16 __attribute__((ext_vector_type(8)));
-using wmma_v8bf16 = __bf16 __attribute__((ext_vector_type(8)));
+using wmma_v8bf16 = short __attribute__((ext_vector_type(8)));
 
 __device__ __forceinline__ void wmma_unpack_f32_m16n8(
     const wmma_v8f32& acc, float& d0, float& d1, float& d2, float& d3) {

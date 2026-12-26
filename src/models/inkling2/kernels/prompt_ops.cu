@@ -138,9 +138,9 @@ __global__ void __launch_bounds__(32 * kCdW) ctrl_down_prompt_kernel(const float
 #if defined(__HIPCC__) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__) || defined(BASALT_HIP_GFX103))
     using v8f32 = float __attribute__((ext_vector_type(8)));
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    using vbf = __bf16 __attribute__((ext_vector_type(8)));
+    using vbf = short __attribute__((ext_vector_type(8)));
 #else
-    using vbf = __bf16 __attribute__((ext_vector_type(16)));
+    using vbf = short __attribute__((ext_vector_type(16)));
 #endif
     __shared__ __align__(16) uint16_t xhi[kCdT][kCdWS];
     __shared__ __align__(16) uint16_t xlo[kCdT][kCdWS];
@@ -339,9 +339,9 @@ ctrl_up_blend_prompt_kernel(const float* __restrict__ dest, const float* __restr
 #if defined(__HIPCC__) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1200__) || defined(__gfx1201__) || defined(BASALT_HIP_GFX103))
     using v8f32 = float __attribute__((ext_vector_type(8)));
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    using vbf = __bf16 __attribute__((ext_vector_type(8)));
+    using vbf = short __attribute__((ext_vector_type(8)));
 #else
-    using vbf = __bf16 __attribute__((ext_vector_type(16)));
+    using vbf = short __attribute__((ext_vector_type(16)));
 #endif
     union Smem {
         struct {

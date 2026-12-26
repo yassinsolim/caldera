@@ -166,8 +166,8 @@ __device__ __forceinline__ float dot_mxfp4_row(const uint8_t* w_row_blocks, cons
 }
 
 using v8f32   = float __attribute__((ext_vector_type(8)));
-using v8bf16  = __bf16 __attribute__((ext_vector_type(8)));
-using v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+using v8bf16  = short __attribute__((ext_vector_type(8)));
+using v16bf16 = short __attribute__((ext_vector_type(16)));
 
 __device__ __forceinline__ float eval_mxfp8_swiglu(float g, float u, bool gelu, float cg, float cu) {
     if (gelu) return gelu_tanh(g) * u;

@@ -24,7 +24,7 @@ struct Segs {
     Seg s[kMaxSegs];
     int n;
 };
-using v8bf16 = __bf16 __attribute__((ext_vector_type(8)));
+using v8bf16 = short __attribute__((ext_vector_type(8)));
 using v8f32  = float  __attribute__((ext_vector_type(8)));
 __device__ __forceinline__ float bf16_lo_f32(uint32_t pair) { return __uint_as_float(pair << 16); }
 __device__ __forceinline__ float bf16_hi_f32(uint32_t pair) { return __uint_as_float(pair & 0xFFFF0000u); }
@@ -64,7 +64,7 @@ q8_gemv_gfx12_kernel(const uint16_t* __restrict__ x, Segs segs, int k, int t_cnt
     for (int kt = 0; kt < k; kt += 256) {
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__)
         using v2u32 = unsigned int __attribute__((ext_vector_type(2)));
-        using v2bf16 = __bf16 __attribute__((ext_vector_type(2)));
+        using v2bf16 = short __attribute__((ext_vector_type(2)));
         const v2u32 cv = __builtin_nontemporal_load(reinterpret_cast<const v2u32*>(codes_row + kt + col_off));
         const uint16_t s16 = scales_row[(kt >> 5) + grp_in_256];
         const float sc = __half2float(*reinterpret_cast<const __half*>(&s16));

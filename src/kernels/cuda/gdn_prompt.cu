@@ -204,7 +204,7 @@ __global__ void __launch_bounds__(NTH, 2) gdn_prepare_kernel(const float* __rest
     if (tid < 64) {
         const __nv_bfloat16* a = tid < 32 ? sm.qk.k : sm.qk.q;
 #if defined(__gfx1200__) || defined(__gfx1201__)
-        using v8bf16 = __bf16 __attribute__((ext_vector_type(8)));
+        using v8bf16 = short __attribute__((ext_vector_type(8)));
         using v8f32  = float  __attribute__((ext_vector_type(8)));
         const int l_row = lane & 15;
         const int l_hk  = (lane >> 4) * 8;
@@ -218,7 +218,7 @@ __global__ void __launch_bounds__(NTH, 2) gdn_prepare_kernel(const float* __rest
 #pragma unroll
         for (int i = 0; i < 8; ++i) sm.gram[warp][(l_hk + i) * CK + l_row] = acc[i];
 #elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(BASALT_HIP_GFX103)
-        using v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+        using v16bf16 = short __attribute__((ext_vector_type(16)));
         using v8f32   = float  __attribute__((ext_vector_type(8)));
         const int l_row = lane & 15;
         const int d_half = lane >> 4;
@@ -578,7 +578,7 @@ __device__ __forceinline__ void consume_gfx12(ChunkShared<In, DV>& sm, float (*t
                                               const float* __restrict__ conv_w, __nv_bfloat16* __restrict__ y, int head, int vstart,
                                               int chunks, int T, int warp, int lane) {
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    using v8bf16 = __bf16 __attribute__((ext_vector_type(8)));
+    using v8bf16 = short __attribute__((ext_vector_type(8)));
     using v8f32  = float  __attribute__((ext_vector_type(8)));
     constexpr int MT = S / 16;
     const int d_col = lane & 15;
@@ -886,7 +886,7 @@ __device__ __forceinline__ void consume_gfx12(ChunkShared<In, DV>& sm, float (*t
     }
 #elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__)
     (void) tmp;
-    using v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+    using v16bf16 = short __attribute__((ext_vector_type(16)));
     using v8f32   = float  __attribute__((ext_vector_type(8)));
     constexpr int MT = S / 16;
     const int d_col = lane & 15;
@@ -1118,7 +1118,7 @@ __global__ void __launch_bounds__((DV / 16) * 32, 4) gdn_chunk_coop_gfx12_kernel
     const float* __restrict__ conv_w, const QkChunk* __restrict__ qk, const Control* __restrict__ ctl,
     __nv_bfloat16* __restrict__ y, int T) {
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    using v8bf16 = __bf16 __attribute__((ext_vector_type(8)));
+    using v8bf16 = short __attribute__((ext_vector_type(8)));
     using v8f32  = float  __attribute__((ext_vector_type(8)));
     constexpr int NC = DV / 16;
     constexpr int NTH_C = NC * 32;
@@ -1348,7 +1348,7 @@ __global__ void __launch_bounds__((DV / 16) * 32, 4) gdn_chunk_coop_gfx12_kernel
         }
     }
 #elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__)
-    using v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+    using v16bf16 = short __attribute__((ext_vector_type(16)));
     using v8f32   = float  __attribute__((ext_vector_type(8)));
     constexpr int NC = DV / 16;
     constexpr int NTH_C = NC * 32;

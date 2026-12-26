@@ -654,7 +654,7 @@ using v4i32   = int __attribute__((ext_vector_type(4)));
 using v8i32   = int __attribute__((ext_vector_type(8)));
 using v8f32   = float __attribute__((ext_vector_type(8)));
 using v16f16  = _Float16 __attribute__((ext_vector_type(16)));
-using v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+using v16bf16 = short __attribute__((ext_vector_type(16)));
 
 // Wave32 16x16x16 WMMA emulators for RDNA 2 (gfx103x) matching gfx11 fragment & accumulator layout:
 // - Input A: lane l holds row (l & 15), k = 0..15 (replicated across both 16-lane halves).

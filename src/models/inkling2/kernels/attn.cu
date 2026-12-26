@@ -626,7 +626,7 @@ attn_mma_kernel(AttnArgs a, int total_rows, int tiles_per_seg, int z, int z_stri
 #pragma unroll
         for (int n16 = 0; n16 < NT / 2; ++n16) wacc[t][n16] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 #elif defined(BASALT_HIP_GFX11)
-    using f16x16 = __fp16 __attribute__((ext_vector_type(16)));
+    using f16x16 = _Float16 __attribute__((ext_vector_type(16)));
     using f32x8 = float __attribute__((ext_vector_type(8)));
     constexpr int NT16 = HD / 64;  // 2 tiles of 16 dims per warp (4 warps cover HD=128)
     const int l_row = lane & 15, d_half = lane >> 4;
