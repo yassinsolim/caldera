@@ -1769,6 +1769,7 @@ void gr_up_mix_q_t(const float* lo, int8_t* lq, float* ls, const int8_t* wq, con
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
         int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p{}; cudaGetDeviceProperties(&p, dev);
         if (p.major == 12 || ((p.major == 11 || (p.major == 10 && p.minor >= 3)) && !F8)) return (size_t) (UM_BM + UM_BN) * 72;
+        if (p.major == 11 && F8) return (size_t) (UM_BM + UM_BN) * 40 * 2;
 #endif
         return UM_SMEM;
     }();

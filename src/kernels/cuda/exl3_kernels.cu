@@ -1895,7 +1895,7 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
 #if defined(__gfx1200__) || defined(__gfx1201__)
     constexpr bool kDqUse32 = true;
 #else
-    constexpr bool kDqUse32 = !FP8;
+    constexpr bool kDqUse32 = false;
 #endif
     if constexpr (kDqUse32) {
         const int r0 = (lane & 3) * 2;
@@ -2436,7 +2436,7 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
     a.nm = nm;
     if (base <= 0) return;
 #if defined(__HIPCC__)
-    const size_t dq_smem = (!FP8 || exl3_is_gfx12_device()) ? kDqSmem32 : kDqSmem;
+    const size_t dq_smem = exl3_is_gfx12_device() ? kDqSmem32 : kDqSmem;
 #else
     constexpr size_t dq_smem = kDqSmem;
 #endif
