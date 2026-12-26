@@ -924,7 +924,7 @@ if(BASALT_MODEL_QWEN3_MOE)
   include(src/models/qwen3_moe/qwen3_moe.cmake)
 endif()
 
-add_library(basalt_audio STATIC src/audio/snac/snac.cpp)
+add_library(basalt_audio STATIC src/audio/snac/snac.cpp src/audio/mel.cpp)
 target_include_directories(basalt_audio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(basalt_audio PUBLIC model_file platform warnings)
 if(BUILD_TESTING)
@@ -932,10 +932,16 @@ if(BUILD_TESTING)
   target_link_libraries(snac_test PRIVATE basalt_audio warnings)
   basalt_embed_manifest(snac_test)
   basalt_cpu_test(NAME snac_test COMMAND snac_test)
+
+  add_executable(mel_test tests/audio/mel_test.cpp)
+  target_link_libraries(mel_test PRIVATE basalt_audio warnings)
+  basalt_embed_manifest(mel_test)
+  basalt_cpu_test(NAME mel_test COMMAND mel_test)
 endif()
 
 basalt_mark_hip_sources(src/diffusion/kernels.cu)
-add_library(basalt_diffusion STATIC src/diffusion/kernels.cu src/diffusion/scheduler.cpp src/diffusion/zimage.cpp)
+add_library(basalt_diffusion STATIC src/diffusion/kernels.cu src/diffusion/scheduler.cpp src/diffusion/zimage.cpp
+                                    src/diffusion/flux.cpp)
 target_include_directories(basalt_diffusion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
 target_link_libraries(basalt_diffusion PUBLIC ${_gpu_runtime_target} model_file warnings)
 if(BUILD_TESTING)
@@ -951,6 +957,11 @@ if(BUILD_TESTING)
   target_link_libraries(zimage_test PRIVATE basalt_diffusion ${_gpu_runtime_target} warnings)
   basalt_embed_manifest(zimage_test)
   basalt_gpu_test(NAME zimage_test COMMAND zimage_test)
+
+  add_executable(flux_test tests/diffusion/flux_test.cpp)
+  target_link_libraries(flux_test PRIVATE basalt_diffusion ${_gpu_runtime_target} warnings)
+  basalt_embed_manifest(flux_test)
+  basalt_cpu_test(NAME flux_test COMMAND flux_test)
 endif()
 
 # The composition root links the built models and sees their ids (BASALT_MODEL_<ARCH>) and the registration list.
