@@ -533,7 +533,10 @@ __global__ void __launch_bounds__(256, 1)
         for (int n = 0; n < N / 16; ++n)
 #pragma unroll
             for (int i = 0; i < 8; ++i) m = fmaxf(m, score[n][i]);
-        m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, 16));
+        {
+            const uint32_t u = __float_as_uint(m);
+            m = fmaxf(m, __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false)));
+        }
         const float prev = mx;
         mx = fmaxf(mx, m);
         smx = mx == -INFINITY ? 0.0f : mx * scale;
@@ -573,7 +576,7 @@ __global__ void __launch_bounds__(256, 1)
     }
     float pmax = 0.0f;
     if (live && l_col < UHEADS) {
-        const float l = sum + __shfl_xor_sync(0xffffffffu, sum, 16);
+        const float l = sum + __uint_as_float(__builtin_amdgcn_permlanex16(__float_as_uint(sum), __float_as_uint(sum), 0x76543210u, 0xfedcba98u, false, false));
         const float inv = l > 0.0f ? 1.0f / l : 0.0f;
         const int h = head * UHEADS + l_col;
 #pragma unroll

@@ -1529,10 +1529,17 @@ __device__ __forceinline__ void band_rows_pair_t1_gfx11(const uint32_t* __restri
         r0 = fmaf(d0, s, r0);
         r1 = fmaf(d1, s, r1);
     }
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    r0 += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(r0), 0x161, 0xf, 0xf, true));
+    r0 += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(r0), 0x162, 0xf, 0xf, true));
+    r1 += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(r1), 0x161, 0xf, 0xf, true));
+    r1 += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(r1), 0x162, 0xf, 0xf, true));
+#else
     r0 += __shfl_xor(r0, 1, 32);
     r0 += __shfl_xor(r0, 2, 32);
     r1 += __shfl_xor(r1, 1, 32);
     r1 += __shfl_xor(r1, 2, 32);
+#endif
     if (w_c == 0) {
         part_w[w_r] = r0;
         part_w[w_r + 8] = r1;
@@ -2016,11 +2023,14 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
                     const float v2 = sm[dq_sm_idx(r_loc, lane * 4 + 2)];
                     const float v3 = sm[dq_sm_idx(r_loc, lane * 4 + 3)];
                     float amax = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
-                    amax = fmaxf(amax, __shfl_xor(amax, 16, 32));
-                    amax = fmaxf(amax, __shfl_xor(amax, 8, 32));
-                    amax = fmaxf(amax, __shfl_xor(amax, 4, 32));
-                    amax = fmaxf(amax, __shfl_xor(amax, 2, 32));
-                    amax = fmaxf(amax, __shfl_xor(amax, 1, 32));
+                    {
+                        uint32_t u = __float_as_uint(amax);
+                        amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false)));
+                        amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x168, 0xf, 0xf, true)));
+                        amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x164, 0xf, 0xf, true)));
+                        amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x162, 0xf, 0xf, true)));
+                        amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x161, 0xf, 0xf, true)));
+                    }
                     const float inv = (amax > 0.0f) ? (448.0f / amax) : 0.0f;
                     const float q0 = fmaxf(-448.0f, fminf(448.0f, v0 * inv));
                     const float q1 = fmaxf(-448.0f, fminf(448.0f, v1 * inv));
@@ -2214,11 +2224,22 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
             const float v2 = sm[dq_sm_idx(r_loc, lane * 4 + 2)];
             const float v3 = sm[dq_sm_idx(r_loc, lane * 4 + 3)];
             float amax = fmaxf(fmaxf(fabsf(v0), fabsf(v1)), fmaxf(fabsf(v2), fabsf(v3)));
+#if defined(__gfx1200__) || defined(__gfx1201__)
+            {
+                uint32_t u = __float_as_uint(amax);
+                amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false)));
+                amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x168, 0xf, 0xf, true)));
+                amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x164, 0xf, 0xf, true)));
+                amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x162, 0xf, 0xf, true)));
+                amax = fmaxf(amax, __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(amax), 0x161, 0xf, 0xf, true)));
+            }
+#else
             amax = fmaxf(amax, __shfl_xor(amax, 16, 32));
             amax = fmaxf(amax, __shfl_xor(amax, 8, 32));
             amax = fmaxf(amax, __shfl_xor(amax, 4, 32));
             amax = fmaxf(amax, __shfl_xor(amax, 2, 32));
             amax = fmaxf(amax, __shfl_xor(amax, 1, 32));
+#endif
             const float inv = (amax > 0.0f) ? (448.0f / amax) : 0.0f;
             const float q0 = fmaxf(-448.0f, fminf(448.0f, v0 * inv));
             const float q1 = fmaxf(-448.0f, fminf(448.0f, v1 * inv));

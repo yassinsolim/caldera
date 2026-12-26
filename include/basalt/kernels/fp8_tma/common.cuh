@@ -224,9 +224,37 @@ __device__ __forceinline__ void tma_load_2d(void* destination, const CUtensorMap
 inline constexpr int kWarpSize = 32;
 inline constexpr unsigned kFullWarpMask = 0xffffffffu;
 
+#if defined(__gfx1200__) || defined(__gfx1201__)
+template <int Offset, class T>
+__device__ __forceinline__ T warp_dpp_xor(T x) {
+    static_assert(sizeof(T) == 4);
+    uint32_t u = 0;
+    __builtin_memcpy(&u, &x, 4);
+    uint32_t r;
+    if constexpr (Offset == 16) {
+        r = __builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false);
+    } else {
+        r = __builtin_amdgcn_update_dpp(0u, u, 0x160 + Offset, 0xf, 0xf, true);
+    }
+    T out{};
+    __builtin_memcpy(&out, &r, 4);
+    return out;
+}
+#endif
+
 template <int Width = kWarpSize, class T>
 __device__ __forceinline__ T warp_sum(T x, unsigned mask = kFullWarpMask) {
     static_assert(Width > 0 && Width <= kWarpSize && (Width & (Width - 1)) == 0);
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    if constexpr (sizeof(T) == 4 && Width <= 32) {
+        if constexpr (Width >= 32) x += warp_dpp_xor<16>(x);
+        if constexpr (Width >= 16) x += warp_dpp_xor<8>(x);
+        if constexpr (Width >= 8)  x += warp_dpp_xor<4>(x);
+        if constexpr (Width >= 4)  x += warp_dpp_xor<2>(x);
+        if constexpr (Width >= 2)  x += warp_dpp_xor<1>(x);
+        return x;
+    }
+#endif
 #pragma unroll
     for (int offset = Width / 2; offset > 0; offset >>= 1) x += __shfl_xor_sync(mask, x, offset, Width);
     return x;
@@ -235,6 +263,16 @@ __device__ __forceinline__ T warp_sum(T x, unsigned mask = kFullWarpMask) {
 template <int Width = kWarpSize, class T>
 __device__ __forceinline__ T warp_reduce_sum(T x, unsigned mask = kFullWarpMask) {
     static_assert(Width > 0 && Width <= kWarpSize && (Width & (Width - 1)) == 0);
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    if constexpr (sizeof(T) == 4 && Width <= 32) {
+        if constexpr (Width >= 32) x += warp_dpp_xor<16>(x);
+        if constexpr (Width >= 16) x += warp_dpp_xor<8>(x);
+        if constexpr (Width >= 8)  x += warp_dpp_xor<4>(x);
+        if constexpr (Width >= 4)  x += warp_dpp_xor<2>(x);
+        if constexpr (Width >= 2)  x += warp_dpp_xor<1>(x);
+        return x;
+    }
+#endif
 #pragma unroll
     for (int offset = Width / 2; offset > 0; offset >>= 1) x += __shfl_down_sync(mask, x, offset, Width);
     return x;
@@ -243,6 +281,16 @@ __device__ __forceinline__ T warp_reduce_sum(T x, unsigned mask = kFullWarpMask)
 template <int Width = kWarpSize>
 __device__ __forceinline__ float warp_max(float x, unsigned mask = kFullWarpMask) {
     static_assert(Width > 0 && Width <= kWarpSize && (Width & (Width - 1)) == 0);
+#if defined(__gfx1200__) || defined(__gfx1201__)
+    if constexpr (Width <= 32) {
+        if constexpr (Width >= 32) x = fmaxf(x, warp_dpp_xor<16>(x));
+        if constexpr (Width >= 16) x = fmaxf(x, warp_dpp_xor<8>(x));
+        if constexpr (Width >= 8)  x = fmaxf(x, warp_dpp_xor<4>(x));
+        if constexpr (Width >= 4)  x = fmaxf(x, warp_dpp_xor<2>(x));
+        if constexpr (Width >= 2)  x = fmaxf(x, warp_dpp_xor<1>(x));
+        return x;
+    }
+#endif
 #pragma unroll
     for (int offset = Width / 2; offset > 0; offset >>= 1) x = fmaxf(x, __shfl_xor_sync(mask, x, offset, Width));
     return x;

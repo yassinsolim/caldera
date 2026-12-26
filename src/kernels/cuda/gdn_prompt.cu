@@ -178,8 +178,18 @@ __global__ void __launch_bounds__(NTH, 2) gdn_prepare_kernel(const float* __rest
 #pragma unroll
     for (int r = 0; r < CK; ++r) {
         float sq = v[r] * v[r];
-#pragma unroll
-        for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, o);
+#if defined(__gfx1200__) || defined(__gfx1201__)
+            {
+                const uint32_t u = __float_as_uint(sq);
+                sq += __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false));
+                sq += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(sq), 0x168, 0xf, 0xf, true));
+                sq += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(sq), 0x164, 0xf, 0xf, true));
+                sq += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(sq), 0x162, 0xf, 0xf, true));
+                sq += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(sq), 0x161, 0xf, 0xf, true));
+            }
+#else
+            for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, o);
+#endif
         if (lane == 0) sm.sumsq[warp][r] = sq;
     }
     __syncthreads();
@@ -595,7 +605,7 @@ __device__ __forceinline__ void consume_gfx12(ChunkShared<In, DV>& sm, float (*t
         for (int m = 0; m < MT; ++m) {
             const float* sp = st_in + (size_t) (m * 16 + d_r0) * rs + v_off;
 #pragma unroll
-            for (int i = 0; i < 8; ++i) st[m][i] = sp[(size_t) i * rs];
+            for (int i = 0; i < 8; ++i) st[m][i] = __builtin_nontemporal_load(sp + (size_t) i * rs);
         }
     }
     const int ch = 2 * HK * S + v_off;
@@ -711,7 +721,7 @@ __device__ __forceinline__ void consume_gfx12(ChunkShared<In, DV>& sm, float (*t
         for (int m = 0; m < MT; ++m) {
             float* sp = st_out + (size_t) (m * 16 + d_r0) * rs + v_off;
 #pragma unroll
-            for (int i = 0; i < 8; ++i) sp[(size_t) i * rs] = st[m][i];
+            for (int i = 0; i < 8; ++i) __builtin_nontemporal_store(st[m][i], sp + (size_t) i * rs);
         }
     }
 #elif defined(BASALT_HIP_GFX103)
@@ -1943,8 +1953,19 @@ __global__ void __launch_bounds__(kNormWarps * 32) gdn_out_norm_token_kernel(con
         for (int k = 0; k < 4; ++k) {
             oc[k] = __bfloat162float(y[base + lane + 32 * k]);
             float sp = oc[k] * oc[k];
-#pragma unroll
+
+            #if defined(__gfx1200__) || defined(__gfx1201__)
+            {
+                const uint32_t u = __float_as_uint(sp);
+                sp += __uint_as_float(__builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false));
+                sp += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(sp), 0x168, 0xf, 0xf, true));
+                sp += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(sp), 0x164, 0xf, 0xf, true));
+                sp += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(sp), 0x162, 0xf, 0xf, true));
+                sp += __uint_as_float(__builtin_amdgcn_update_dpp(0u, __float_as_uint(sp), 0x161, 0xf, 0xf, true));
+            }
+#else
             for (int o = 16; o > 0; o >>= 1) sp += __shfl_xor_sync(0xffffffffu, sp, o);
+#endif
             w[k] = sp;
         }
         const float ss = w[0] + w[1] + w[2] + w[3];
