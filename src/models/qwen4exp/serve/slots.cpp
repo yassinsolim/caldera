@@ -701,7 +701,8 @@ bool Engine::read_windows(Session& self, const int64_t* ids, int64_t a, int64_t 
     basalt::model::ModelSession* ms = &self;
     // without a drafter S is 1, so a read alone would take one token a window: it takes the solo windows' full width, whose
     // graphs warm_graphs captured. A row's bits do not depend on its window's width.
-    const int W = mtp_on || df_on || read_others_ ? S : std::max(S, ver.solo_max_t());
+    const bool can_solo = solo() || (!solo_off_ && stages.empty() && !read_others_);
+    const int W = (mtp_on || df_on || read_others_ || !can_solo) ? std::min(S, basalt::kernels::kVerifySegMaxT) : std::max(S, ver.solo_max_t());
     std::vector<int32_t> win((size_t) W), nxt((size_t) W);
     for (int64_t q = a; q < b;) {
         if (r.stop && r.stop()) { e = "cancelled"; return false; }

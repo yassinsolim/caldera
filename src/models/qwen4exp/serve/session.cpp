@@ -76,7 +76,7 @@ int Session::batch_capacity() const {
     return std::min(basalt::kernels::kVerifyMaxT, e_.ver.max_t());
 }
 int Session::max_window() const {
-    if (e_.solo() || solo_win_)
+    if (e_.solo() || (solo_win_ && (e_.turns || (e_.slots_running_ <= 1 && !e_.read_others_))))
         return e_.mtp_on || e_.df_on
                    ? std::min(e_.S, e_.mtp_on ? basalt::kernels::kVerifySegMaxT : e_.ver.solo_max_t())
                    : 1;

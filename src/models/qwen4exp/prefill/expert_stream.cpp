@@ -32,7 +32,7 @@ const uint8_t* Prefill::Run::Chunk::Experts::Group::other_card(int32_t e) {
 
 // Stage ahead: the copy stream moves blobs host -> device while the compute stream works.
 bool Prefill::Run::Chunk::Experts::Group::start_staging() {
-    if (!stream_all && lay.native) {
+    if (!stream_all && lay.native && !use_mmq && !mx8_l) {
         auto is_res = [&](int32_t e) -> bool {
             return (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) ||
                    (m.ring_peer && m.ring_peer->slot_ptr(l, e) != nullptr);

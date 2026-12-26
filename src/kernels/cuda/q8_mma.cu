@@ -16,6 +16,7 @@
 #endif
 
 #include <cstdint>
+#include <cstring>
 
 #if defined(BASALT_BACKEND_HIP)
 namespace basalt::kernels::q8mma {
@@ -281,6 +282,17 @@ Segs pack_segs(const Args& a) {
     for (int i = 0; i < a.n; ++i) p.s[i] = a.segs[i];
     return p;
 }
+bool is_gfx12_device() {
+    static int cached[16] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+    int dev = 0;
+    (void) cudaGetDevice(&dev);
+    if (dev >= 0 && dev < 16 && cached[dev] >= 0) return cached[dev] != 0;
+    hipDeviceProp_t prop{};
+    const bool g12 = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
+                     (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0);
+    if (dev >= 0 && dev < 16) cached[dev] = g12 ? 1 : 0;
+    return g12;
+}
 template <int TCap>
 void launch_gemv(const Args& a) {
     int total_rows = 0;
@@ -288,6 +300,22 @@ void launch_gemv(const Args& a) {
     if (total_rows <= 0) return;
     const dim3 grid((total_rows + 3) / 4, 1, 1);
     q8_gemv_gfx12_kernel<TCap><<<grid, 128, 0, a.s>>>(a.x, pack_segs(a), a.k, a.t);
+}
+void launch_gemv_tiles(const Args& a) {
+    int total_rows = 0;
+    for (int i = 0; i < a.n; ++i) total_rows += a.segs[i].rows;
+    if (total_rows <= 0) return;
+    const dim3 grid((total_rows + 3) / 4, 1, 1);
+    for (int t0 = 0; t0 < a.t; t0 += 8) {
+        const int dt = (a.t - t0 < 8) ? (a.t - t0) : 8;
+        Segs sg = pack_segs(a);
+        for (int i = 0; i < sg.n; ++i) sg.s[i].y += (int64_t)t0 * sg.s[i].ld_y;
+        const uint16_t* xt = a.x + (int64_t)t0 * a.k;
+        if (dt <= 1) q8_gemv_gfx12_kernel<1><<<grid, 128, 0, a.s>>>(xt, sg, a.k, dt);
+        else if (dt <= 2) q8_gemv_gfx12_kernel<2><<<grid, 128, 0, a.s>>>(xt, sg, a.k, dt);
+        else if (dt <= 4) q8_gemv_gfx12_kernel<4><<<grid, 128, 0, a.s>>>(xt, sg, a.k, dt);
+        else q8_gemv_gfx12_kernel<8><<<grid, 128, 0, a.s>>>(xt, sg, a.k, dt);
+    }
 }
 template <int BN_TILE>
 void launch_wmma(const Args& a) {
@@ -307,6 +335,7 @@ void run(Table, const Seg* segs, int n, int64_t K, const uint16_t* x, int T, voi
     if (T <= 2) return launch_gemv<2>(a);
     if (T <= 4) return launch_gemv<4>(a);
     if (T <= 8) return launch_gemv<8>(a);
+    if (!is_gfx12_device()) return launch_gemv_tiles(a);
     if (T <= 16) return launch_wmma<16>(a);
     if (T <= 32) return launch_wmma<32>(a);
     launch_wmma<64>(a);
