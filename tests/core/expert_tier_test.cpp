@@ -830,6 +830,77 @@ int main() {
             platform::close_fd(v8_fd);
         }
     }
+    {
+        // Persistent usage prior round-trip + cold-vs-warm + next-layer hint scoring.
+        const std::string prior_path = std::string(BASALT_TEST_TMPDIR) + "/expert_tier_prior.bin";
+        platform::remove_file(prior_path);
+        core::ExpertTierSpec ps;
+        ps.area = "basalt test";
+        ps.name = "prior_test";
+        ps.n_layers = kLayers;
+        ps.n_expert = kExperts;
+        ps.top_k = 1;
+        ps.n_embd = kDim;
+        ps.n_ff = kDim;
+        for (int l = 0; l < kLayers; ++l) ps.layers.push_back({kQ4K, kQ4K, (uint64_t) l * kExperts * blob, blob, 0.f});
+        ps.path = path;
+        ps.fd = fd;
+        ps.range = core::FileRange(path, 0, data.size());
+        ps.diag_tier_ram = kExperts;
+        ps.diag_tier_vram = kSlots;
+        ps.victim_half_life = 128;
+
+        const int32_t hot_e = kSlots + 3;
+        const int32_t cold_e = kSlots + 4;
+        {
+            core::ExpertTier warm(ps);
+            core::LoadPlan plan;
+            core::Loader loader;
+            std::string err;
+            CHECK(warm.load_usage_prior(prior_path, err));   // missing file is a no-op
+            CHECK(warm.usage_prior(0, hot_e) == 0u);
+            warm.enable_usage_prior(true);
+            CHECK(warm.open({0, 0, 0, 0}, nullptr, plan, err));
+            CHECK(loader.run(plan, err));
+            CHECK(warm.attach(err));
+            core::ExpertTier::Lookup lk;
+            for (int t = 0; t < 10; ++t) {
+                warm.begin_token(1);
+                CHECK(warm.lookup(0, &hot_e, 1, lk, err));
+            }
+            CHECK(warm.usage_prior(0, hot_e) == 10u);
+            CHECK(warm.usage_prior(0, cold_e) == 0u);
+            CHECK(warm.save_usage_prior(prior_path, err));
+        }
+
+        core::ExpertTier cold_tier(ps);
+        core::ExpertTier reloaded_tier(ps);
+        core::LoadPlan p_cold, p_warm;
+        core::Loader loader;
+        std::string err;
+        CHECK(cold_tier.open({0, 0, 0, 0}, nullptr, p_cold, err));
+        CHECK(loader.run(p_cold, err));
+        CHECK(cold_tier.attach(err));
+
+        CHECK(reloaded_tier.open({0, 0, 0, 0}, nullptr, p_warm, err));
+        CHECK(loader.run(p_warm, err));
+        CHECK(reloaded_tier.attach(err));
+        CHECK(reloaded_tier.load_usage_prior(prior_path, err));
+
+        CHECK(reloaded_tier.usage_prior(0, hot_e) == 10u);
+        CHECK(reloaded_tier.usage_prior(0, cold_e) == 0u);
+        CHECK(cold_tier.usage_prior(0, hot_e) == 0u);
+
+        const float s_warm = reloaded_tier.score_with_hint(0, hot_e, 0.0f);
+        const float s_cold = cold_tier.score_with_hint(0, hot_e, 0.0f);
+        const float s_cold_other = reloaded_tier.score_with_hint(0, cold_e, 0.0f);
+        CHECK(s_warm > s_cold);
+        CHECK(s_warm > s_cold_other);
+        const float s_hinted = reloaded_tier.score_with_hint(0, cold_e, 0.75f);
+        CHECK(s_hinted > s_cold_other);
+
+        platform::remove_file(prior_path);
+    }
     platform::close_fd(fd);
     std::printf("expert_tier_test: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;

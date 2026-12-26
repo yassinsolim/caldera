@@ -382,6 +382,17 @@ public:
     /// The server's expert map of this tier alone (core::expert_map_build over expert_pairs).
     void expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed);
 
+    /// Enables per-(layer, expert) frequency tracking for save_usage_prior (zero overhead when off).
+    void enable_usage_prior(bool on = true);
+    /// Loads a persisted per-(layer, expert) usage prior from `path`. Missing or empty `path` is a no-op returning true.
+    bool load_usage_prior(const std::string& path, std::string& err);
+    /// Saves observed per-(layer, expert) usage counts atomically to `path`.
+    bool save_usage_prior(const std::string& path, std::string& err) const;
+    /// Observed usage count for (layer, e), or 0 when tracking is off or out of range.
+    uint32_t usage_prior(int layer, int e) const;
+    /// Priority score combining usage prior, residency, and an optional next-layer router hint (>= 0.0f).
+    float score_with_hint(int layer, int e, float hint_score = 0.0f) const;
+
 private:
     bool plan_ext(std::string& err);
     bool reopen_base(int64_t n, std::string& err);
@@ -612,6 +623,7 @@ private:
 
     core::ExpertMapTally map_;              ///< the expert map's cells, counted from the first expert_map()
     int64_t hits_ = 0, cpu_ = 0, ram_hits_ = 0, promoted_ = 0, fetched_ = 0, dropped_ = 0, peer_hits_ = 0, file_hits_ = 0;
+    std::vector<uint32_t> usage_freq_;      ///< [layer * n_expert + e] persistent usage prior (empty when unused)
 };
 
 // (inline: the models that do not link the tier's other code call it too)

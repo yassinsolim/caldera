@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -1216,6 +1217,7 @@ bool ExpertTier::lookup(int layer, const int32_t* ids, int k, Lookup& lk, std::s
         stamp_[idx] = now;
         map_.note(layer, e);
         if (!looks_.empty()) core::policy::count_look(looks_[idx]);
+        if (!usage_freq_.empty() && usage_freq_[idx] < std::numeric_limits<uint32_t>::max()) ++usage_freq_[idx];
         const int32_t s = res_[idx];
         lk.peer[i] = nullptr;
         if (s >= 0) {
@@ -2507,6 +2509,123 @@ void ExpertTier::report(const char* tag) const {
             basalt::log::info(s_.area.c_str(), "TIER %s: %s", tag, line.c_str());
     else
         cudaGetLastError();
+}
+
+namespace {
+struct UsagePriorHeader {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t n_layers;
+    uint32_t n_expert;
+};
+constexpr uint32_t kUsagePriorMagic = 0x42535031u;   // "BSP1"
+constexpr uint32_t kUsagePriorVersion = 1u;
+}  // namespace
+
+void ExpertTier::enable_usage_prior(bool on) {
+    if (!on) {
+        usage_freq_.clear();
+        return;
+    }
+    const size_t n = (size_t) std::max(n_layers_, 0) * (size_t) std::max(n_expert_, 0);
+    if (usage_freq_.size() != n) usage_freq_.assign(n, 0u);
+}
+
+bool ExpertTier::load_usage_prior(const std::string& path, std::string& err) {
+    if (path.empty()) return true;
+    uint64_t bytes = 0;
+    if (!platform::file_size(path, bytes)) return true;   // missing file is a zero-overhead no-op
+    const size_t total = (size_t) std::max(n_layers_, 0) * (size_t) std::max(n_expert_, 0);
+    const uint64_t expected = (uint64_t) sizeof(UsagePriorHeader) + (uint64_t) total * sizeof(uint32_t);
+    if (bytes != expected) {
+        err = s_.name + ": usage prior size mismatch in " + path;
+        return false;
+    }
+    const int fd = platform::open_fd_utf8(path);
+    if (fd < 0) {
+        err = s_.name + ": cannot open usage prior " + path;
+        return false;
+    }
+    UsagePriorHeader hdr{};
+    std::vector<uint32_t> loaded(total, 0u);
+    const bool ok_hdr = platform::pread_all(fd, &hdr, sizeof(hdr), 0);
+    const bool ok_body = ok_hdr && (total == 0 || platform::pread_all(fd, loaded.data(), (uint64_t) total * sizeof(uint32_t), sizeof(hdr)));
+    platform::close_fd(fd);
+    if (!ok_hdr || !ok_body) {
+        err = s_.name + ": failed reading usage prior " + path;
+        return false;
+    }
+    if (hdr.magic != kUsagePriorMagic || hdr.version != kUsagePriorVersion ||
+        hdr.n_layers != (uint32_t) n_layers_ || hdr.n_expert != (uint32_t) n_expert_) {
+        err = s_.name + ": invalid usage prior header or dimensions in " + path;
+        return false;
+    }
+    usage_freq_ = std::move(loaded);
+    if (!looks_.empty() && looks_.size() == usage_freq_.size()) {
+        for (size_t i = 0; i < total; ++i) {
+            const uint16_t seeded = (uint16_t) std::min<uint32_t>(usage_freq_[i], core::policy::kLookCap);
+            if (seeded > looks_[i]) looks_[i] = seeded;
+        }
+    }
+    return true;
+}
+
+bool ExpertTier::save_usage_prior(const std::string& path, std::string& err) const {
+    if (path.empty()) {
+        err = s_.name + ": empty usage prior path";
+        return false;
+    }
+    const size_t total = (size_t) std::max(n_layers_, 0) * (size_t) std::max(n_expert_, 0);
+    std::vector<uint32_t> fallback;
+    const uint32_t* data = nullptr;
+    if (usage_freq_.size() == total) {
+        data = usage_freq_.data();
+    } else {
+        fallback.assign(total, 0u);
+        if (looks_.size() == total) {
+            for (size_t i = 0; i < total; ++i) fallback[i] = (uint32_t) looks_[i];
+        }
+        data = fallback.data();
+    }
+    const std::string tmp = path + ".tmp";
+    const int fd = platform::open_write_utf8(tmp);
+    if (fd < 0) {
+        err = s_.name + ": cannot write usage prior " + tmp;
+        return false;
+    }
+    const UsagePriorHeader hdr{kUsagePriorMagic, kUsagePriorVersion, (uint32_t) n_layers_, (uint32_t) n_expert_};
+    const bool ok_hdr = platform::pwrite_all(fd, &hdr, sizeof(hdr), 0);
+    const bool ok_body = ok_hdr && (total == 0 || platform::pwrite_all(fd, data, (uint64_t) total * sizeof(uint32_t), sizeof(hdr)));
+    platform::close_fd(fd);
+    if (!ok_hdr || !ok_body) {
+        platform::remove_file(tmp);
+        err = s_.name + ": failed writing usage prior " + tmp;
+        return false;
+    }
+    if (!platform::rename_replace(tmp, path)) {
+        platform::remove_file(tmp);
+        err = s_.name + ": failed replacing usage prior " + path;
+        return false;
+    }
+    return true;
+}
+
+uint32_t ExpertTier::usage_prior(int layer, int e) const {
+    if (layer < 0 || layer >= n_layers_ || e < 0 || e >= n_expert_) return 0u;
+    const size_t idx = (size_t) layer * (size_t) n_expert_ + (size_t) e;
+    if (idx < usage_freq_.size()) return usage_freq_[idx];
+    if (idx < looks_.size()) return (uint32_t) looks_[idx];
+    return 0u;
+}
+
+float ExpertTier::score_with_hint(int layer, int e, float hint_score) const {
+    if (layer < 0 || layer >= n_layers_ || e < 0 || e >= n_expert_) return 0.0f;
+    const size_t idx = (size_t) layer * (size_t) n_expert_ + (size_t) e;
+    const uint32_t freq = usage_prior(layer, e);
+    const float prior = freq > 0u ? std::log1p((float) freq) : 0.0f;
+    const float resident = (idx < res_.size() && res_[idx] >= 0) ? 1.0f : 0.0f;
+    const float hint = hint_score > 0.0f ? hint_score : 0.0f;
+    return prior + 0.5f * resident + 2.0f * hint;
 }
 
 }  // namespace basalt::core
