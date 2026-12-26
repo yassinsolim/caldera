@@ -520,11 +520,11 @@ __device__ __forceinline__ T shfl_up_sync(uint64_t mask, T var, unsigned int del
 __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
     const int x = static_cast<int>(bits);
     int r;
-    if (laneMask == 1)       r = __builtin_amdgcn_mov_dpp(x, 0xb1, 0xf, 0xf, true);
-    else if (laneMask == 2)  r = __builtin_amdgcn_mov_dpp(x, 0x4e, 0xf, 0xf, true);
-    else if (laneMask == 4)  r = __builtin_amdgcn_mov_dpp(x, 0x164, 0xf, 0xf, true);
+    if (laneMask == 1)       r = __builtin_amdgcn_update_dpp(x, x, 0xb1, 0xf, 0xf, true);
+    else if (laneMask == 2)  r = __builtin_amdgcn_update_dpp(x, x, 0x4e, 0xf, 0xf, true);
+    else if (laneMask == 4)  r = __builtin_amdgcn_update_dpp(x, x, 0x164, 0xf, 0xf, true);
+    else if (laneMask == 8)  r = __builtin_amdgcn_update_dpp(x, x, 0x168, 0xf, 0xf, true);
     else                     r = __builtin_amdgcn_permlanex16(x, x, 0x76543210u, 0xfedcba98u, false, true);
-    asm volatile("" : "+v"(r));
     return static_cast<uint32_t>(r);
 }
 #endif
@@ -534,7 +534,7 @@ __device__ __forceinline__ T shfl_xor_sync(uint64_t mask, T var, int laneMask, i
     if (warpSize == 32 && __builtin_constant_p(laneMask) && __builtin_constant_p(width) &&
         (width == 32 || width == 16 || width == 8 || width == 4 || width == 2) &&
         laneMask > 0 && laneMask < width &&
-        (laneMask == 1 || laneMask == 2 || laneMask == 4 || laneMask == 16)) {
+        (laneMask == 1 || laneMask == 2 || laneMask == 4 || laneMask == 8 || laneMask == 16)) {
         if constexpr (sizeof(T) == 4 && __is_trivially_copyable(T)) {
             uint32_t bits;
             __builtin_memcpy(&bits, &var, 4);
@@ -632,6 +632,7 @@ __device__ __forceinline__ uint32_t byte_perm(uint32_t x, uint32_t y, uint32_t s
 #define __shfl_down_sync(mask, ...) basalt_hip_warp::shfl_down_sync(static_cast<uint64_t>(mask), __VA_ARGS__)
 #define __shfl_up_sync(mask, ...)   basalt_hip_warp::shfl_up_sync(static_cast<uint64_t>(mask), __VA_ARGS__)
 #define __shfl_xor_sync(mask, ...)  basalt_hip_warp::shfl_xor_sync(static_cast<uint64_t>(mask), __VA_ARGS__)
+#define __shfl_xor(var, ...)        basalt_hip_warp::shfl_xor_sync(0xFFFFFFFFull, var, __VA_ARGS__)
 #define __ballot_sync(mask, pred)   basalt_hip_warp::ballot_sync(static_cast<uint64_t>(mask), (pred))
 #define __any_sync(mask, pred)      basalt_hip_warp::any_sync(static_cast<uint64_t>(mask), (pred))
 #define __all_sync(mask, pred)      basalt_hip_warp::all_sync(static_cast<uint64_t>(mask), (pred))

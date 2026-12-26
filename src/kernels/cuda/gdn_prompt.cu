@@ -911,7 +911,7 @@ __device__ __forceinline__ void consume_gfx12(ChunkShared<In, DV>& sm, float (*t
     for (int m = 0; m < MT; ++m) {
 #pragma unroll
         for (int i = 0; i < 8; ++i)
-            st_lds[warp][m][i][lane] = state[(size_t) (m * 16 + d_half + 2 * i) * rs + v_off];
+            st_lds[warp][m][i][lane] = __builtin_nontemporal_load(&state[(size_t) (m * 16 + d_half + 2 * i) * rs + v_off]);
     }
 #else
     v8f32 st[MT];
@@ -1086,7 +1086,7 @@ __device__ __forceinline__ void consume_gfx12(ChunkShared<In, DV>& sm, float (*t
 #pragma unroll 1
     for (int m = 0; m < MT; ++m) {
 #pragma unroll
-        for (int i = 0; i < 8; ++i) state[(size_t) (m * 16 + d_half + 2 * i) * rs + v_off] = st_lds[warp][m][i][lane];
+        for (int i = 0; i < 8; ++i) __builtin_nontemporal_store(st_lds[warp][m][i][lane], &state[(size_t) (m * 16 + d_half + 2 * i) * rs + v_off]);
     }
 #else
 #pragma unroll
