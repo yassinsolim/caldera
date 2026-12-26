@@ -26,6 +26,8 @@ Forked from [Basalt](https://github.com/jesdga95/basalt), with custom HIP/WMMA k
 | **RDNA 3** | `gfx1100`, `gfx1101`, `gfx1102`, `gfx1103` | RX 7900 XTX (24 GB), RX 7900 XT (20 GB), RX 7800 XT (16 GB); `gfx1102` (RX 7600 / 7600 XT) and `gfx1103` (Radeon 780M iGPU) share the RDNA 3 WMMA path | Full support (`gfx1102`/`gfx1103` community-tested) |
 | **RDNA 2** | `gfx1030` (`gfx1031`, `gfx1032` in `hip-rdna2`) | Radeon PRO V620 (32 GB), RX 6800 / 6800 XT / 6900 XT (`gfx1030`); RX 6700 XT (`gfx1031`) and RX 6600 XT (`gfx1032`) build targets included | Supported on `gfx1030` (Gemma 4, Inkling 2) |
 
+Community fork for **Vega 20** (`gfx906`: Instinct MI50 / MI60, Radeon VII, Radeon Pro VII): [0c33/caldera](https://github.com/0c33/caldera) runs Muse Glimmer 1.5 30B split over two 16 GB cards, with kernels written for them. It is maintained there, not here.
+
 ## Benchmarks at a Glance
 
 Measured on real AMD Radeon GPUs with `bin/basalt-bench` (`pp4096` / `pp16384` prompt tok/s, `tg` speculative decode tok/s, Peak VRAM and Peak DRAM). Full tables: **[Multi-GPU Benchmarks](docs/benchmarks/index.md)** | **[vs Radiance](docs/benchmarks/vs-radiance.md)** | **[vs Strata](docs/benchmarks/vs-strata.md)** | **[vs llama.cpp](docs/benchmarks/vs-llamacpp.md)** | **[Precision & Quality](docs/precision/index.md)**.
