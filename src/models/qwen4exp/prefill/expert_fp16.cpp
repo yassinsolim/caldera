@@ -30,6 +30,24 @@ bool prefill_is_gfx12() {
     return false;
 #endif
 }
+
+bool prefill_is_gfx11() {
+#if defined(__HIPCC__) || defined(BASALT_BACKEND_HIP)
+    static int cached = -1;
+    if (cached < 0) {
+        int dev = 0;
+        (void) hipGetDevice(&dev);
+        hipDeviceProp_t prop{};
+        if (hipGetDeviceProperties(&prop, dev) == hipSuccess)
+            cached = (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0) ? 1 : 0;
+        else
+            cached = 0;
+    }
+    return cached == 1;
+#else
+    return false;
+#endif
+}
 }  // namespace
 using namespace detail;
 
@@ -119,7 +137,9 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
                     return true;
                 }
                 const auto L = basalt::kernels::exl3_expert_layout(gt, dt, f.n_embd, f.n_ff);
-                if (!m.dq_live) {
+                use_fp8 = prefill_is_gfx12() && (f.n_embd % 128) == 0 && (f.n_ff % 128) == 0;
+                const bool single_stream = !use_fp8 && prefill_is_gfx11();
+                if (!single_stream && !m.dq_live) {
                     if (cudaStreamCreateWithFlags(&m.dq_s, cudaStreamNonBlocking) != cudaSuccess) return false;
                     for (int i = 0; i < dq_slots; ++i)
                         if (cudaEventCreateWithFlags(&m.dq_done[i], cudaEventDisableTiming) != cudaSuccess ||
@@ -136,7 +156,6 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
                     if (nb == nullptr) break;
                     bd[run++] = nb;
                 }
-                use_fp8 = prefill_is_gfx12() && (f.n_embd % 128) == 0 && (f.n_ff % 128) == 0;
                 uint16_t* gu[kMaxDqBatch];
                 uint16_t* dn[kMaxDqBatch];
                 uint8_t* gu8[kMaxDqBatch];
@@ -151,22 +170,23 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
                     dn8[i] = reinterpret_cast<uint8_t*>(m.dq_d[qi]);
                     gus[i] = reinterpret_cast<float*>(gu8[i] + gu_sc_off);
                     dns[i] = reinterpret_cast<float*>(dn8[i] + dn_sc_off);
-                    cudaStreamWaitEvent(m.dq_s, m.dq_free[qi], 0);   // an unrecorded event is no wait
+                    if (!single_stream) cudaStreamWaitEvent(m.dq_s, m.dq_free[qi], 0);   // an unrecorded event is no wait
                 }
-                if (slot >= 0) cudaStreamWaitEvent(m.dq_s, m.copied[slot], 0);   // wait for the staged blob's H2D copy
+                cudaStream_t const dq_stream = single_stream ? m.cs : m.dq_s;
+                if (slot >= 0) cudaStreamWaitEvent(dq_stream, m.copied[slot], 0);   // wait for the staged blob's H2D copy
                 if (use_fp8) {
-                    basalt::kernels::exl3_dequant_gu_fp8_multi(L, bd, gu8, gus, run, m.dq_s);
-                    basalt::kernels::exl3_dequant_down_fp8_multi(L, bd, dn8, dns, run, m.dq_s);
+                    basalt::kernels::exl3_dequant_gu_fp8_multi(L, bd, gu8, gus, run, dq_stream);
+                    basalt::kernels::exl3_dequant_down_fp8_multi(L, bd, dn8, dns, run, dq_stream);
                 } else {
-                    basalt::kernels::exl3_dequant_gu_f16_multi(L, bd, gu, run, m.dq_s);
-                    basalt::kernels::exl3_dequant_down_f16_multi(L, bd, dn, run, m.dq_s);
+                    basalt::kernels::exl3_dequant_gu_f16_multi(L, bd, gu, run, dq_stream);
+                    basalt::kernels::exl3_dequant_down_f16_multi(L, bd, dn, run, dq_stream);
                 }
                 for (int i = 0; i < run; ++i) {
                     const int qi = (int) ((j + (size_t) i) % dq_slots);
-                    cudaEventRecord(m.dq_done[qi], m.dq_s);
+                    if (!single_stream) cudaEventRecord(m.dq_done[qi], m.dq_s);
                     m.dq_of[qi] = (int) (j + (size_t) i);
                 }
-                if (slot >= 0) { cudaEventRecord(m.used[slot], m.dq_s); m.used_of[slot] = slot; }
+                if (slot >= 0) { cudaEventRecord(m.used[slot], dq_stream); m.used_of[slot] = slot; }
                 slot = -1;   // the blob is released by the dequantizer's stream, above
                 grouped_run = run;
             } else {
@@ -212,8 +232,10 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
         return true;
     }
     if (grouped_run > 1) {
-        const int q_last = (int) ((j + (size_t) (grouped_run - 1)) % dq_slots);
-        cudaStreamWaitEvent(m.cs, m.dq_done[q_last], 0);
+        if (m.dq_live) {
+            const int q_last = (int) ((j + (size_t) (grouped_run - 1)) % dq_slots);
+            cudaStreamWaitEvent(m.cs, m.dq_done[q_last], 0);
+        }
         Gemm::F16GroupItem gu_items[kMaxDqBatch], dn_items[kMaxDqBatch];
         for (int i = 0; i < grouped_run; ++i) {
             const int32_t ei = order[j + (size_t) i];
@@ -233,7 +255,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
         m.gemm.f16_grouped(dn_items, grouped_run, N, FF);
         for (int i = 0; i < grouped_run; ++i) {
             const int qi = (int) ((j + (size_t) i) % dq_slots);
-            cudaEventRecord(m.dq_free[qi], m.cs);
+            if (m.dq_live) cudaEventRecord(m.dq_free[qi], m.cs);
             m.dq_of[qi] = -(int) (j + (size_t) i) - 2;
         }
         return true;
