@@ -924,7 +924,8 @@ if(BASALT_MODEL_QWEN3_MOE)
   include(src/models/qwen3_moe/qwen3_moe.cmake)
 endif()
 
-add_library(basalt_audio STATIC src/audio/snac/snac.cpp src/audio/mel.cpp)
+add_library(basalt_audio STATIC src/audio/snac/snac.cpp src/audio/mel.cpp
+                                src/audio/kokoro.cpp src/audio/qwen3_tts.cpp)
 target_include_directories(basalt_audio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(basalt_audio PUBLIC model_file platform warnings)
 if(BUILD_TESTING)
@@ -937,6 +938,16 @@ if(BUILD_TESTING)
   target_link_libraries(mel_test PRIVATE basalt_audio warnings)
   basalt_embed_manifest(mel_test)
   basalt_cpu_test(NAME mel_test COMMAND mel_test)
+
+  add_executable(kokoro_test tests/audio/kokoro_test.cpp)
+  target_link_libraries(kokoro_test PRIVATE basalt_audio warnings)
+  basalt_embed_manifest(kokoro_test)
+  basalt_cpu_test(NAME kokoro_test COMMAND kokoro_test)
+
+  add_executable(qwen3_tts_test tests/audio/qwen3_tts_test.cpp)
+  target_link_libraries(qwen3_tts_test PRIVATE basalt_audio warnings)
+  basalt_embed_manifest(qwen3_tts_test)
+  basalt_cpu_test(NAME qwen3_tts_test COMMAND qwen3_tts_test)
 endif()
 
 basalt_mark_hip_sources(src/diffusion/kernels.cu)
