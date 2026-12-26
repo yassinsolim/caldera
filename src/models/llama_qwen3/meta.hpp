@@ -7,8 +7,11 @@
 #include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/model/adapter.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace basalt::models::llama_qwen3 {
 
@@ -43,6 +46,72 @@ inline bool key_b(const GgufFile& g, const char* suffix, bool fallback = false) 
     return v->u != 0;
 }
 
+struct BlockConfig {
+    bool attention_no_op = false;
+    bool ffn_no_op = false;
+    int ffn_dim = 0;
+    float ffn_mult = 0.0f;
+};
+
+inline bool has_block_configs(const GgufFile& g) {
+    return key(g, "block_configs.0.attention_no_op") != nullptr ||
+           key(g, "block_configs.0.ffn_no_op") != nullptr ||
+           key(g, "block_configs.0.ffn_dim") != nullptr ||
+           key(g, "block_configs.0.ffn_mult") != nullptr ||
+           key(g, "block_configs.attention_no_op") != nullptr ||
+           key(g, "block_configs.ffn_no_op") != nullptr ||
+           key(g, "block_configs.ffn_dim") != nullptr ||
+           key(g, "block_configs.ffn_mult") != nullptr;
+}
+
+inline std::vector<BlockConfig> block_configs(const GgufFile& g, int n_layers, int n_embd, int default_n_ff) {
+    std::vector<BlockConfig> out((size_t) std::max(n_layers, 0));
+    const MetaValue* arr_attn_noop = key(g, "block_configs.attention_no_op");
+    const MetaValue* arr_ffn_noop = key(g, "block_configs.ffn_no_op");
+    const MetaValue* arr_ffn_dim = key(g, "block_configs.ffn_dim");
+    const MetaValue* arr_ffn_mult = key(g, "block_configs.ffn_mult");
+
+    for (int il = 0; il < n_layers; ++il) {
+        BlockConfig& bc = out[(size_t) il];
+        const std::string p = "block_configs." + std::to_string(il) + ".";
+
+        if (const MetaValue* v = key(g, (p + "attention_no_op").c_str())) {
+            bc.attention_no_op = v->u != 0;
+        } else if (arr_attn_noop && (size_t) il < arr_attn_noop->items.size()) {
+            bc.attention_no_op = arr_attn_noop->items[(size_t) il].u != 0;
+        }
+
+        if (const MetaValue* v = key(g, (p + "ffn_no_op").c_str())) {
+            bc.ffn_no_op = v->u != 0;
+        } else if (arr_ffn_noop && (size_t) il < arr_ffn_noop->items.size()) {
+            bc.ffn_no_op = arr_ffn_noop->items[(size_t) il].u != 0;
+        }
+
+        if (const MetaValue* v = key(g, (p + "ffn_mult").c_str())) {
+            bc.ffn_mult = (float) v->num();
+        } else if (arr_ffn_mult && (size_t) il < arr_ffn_mult->items.size()) {
+            bc.ffn_mult = (float) arr_ffn_mult->items[(size_t) il].num();
+        }
+
+        if (const MetaValue* v = key(g, (p + "ffn_dim").c_str())) {
+            bc.ffn_dim = (int) v->u;
+        } else if (arr_ffn_dim && (size_t) il < arr_ffn_dim->items.size()) {
+            bc.ffn_dim = (int) arr_ffn_dim->items[(size_t) il].u;
+        }
+
+        if (bc.ffn_no_op) {
+            bc.ffn_dim = 0;
+        } else if (bc.ffn_dim <= 0) {
+            if (bc.ffn_mult > 0.0f && n_embd > 0) {
+                bc.ffn_dim = (int) std::lround((double) bc.ffn_mult * (double) n_embd);
+            } else {
+                bc.ffn_dim = default_n_ff;
+            }
+        }
+    }
+    return out;
+}
+
 inline std::string linear_type_error(const std::string& base, uint32_t type, int64_t rows, int64_t cols) {
     if (type == kTypeNvfp4)
         return "llama_qwen3: " + base + ".weight is NVFP4 in ggml blocks, from a pack older than NVFP4_PLANES: re-convert";
@@ -62,8 +131,24 @@ inline std::string validate_meta(const GgufFile& g) {
     if (!arch) return "missing general.architecture";
     if (!is_supported_arch(arch->s))
         return "architecture is '" + arch->s + "', expected llama_qwen3, llama, qwen3, qwen2, phi3, or mistral";
-    for (const char* k : {"block_count", "embedding_length", "feed_forward_length", "attention.head_count"}) {
+    for (const char* k : {"block_count", "embedding_length", "attention.head_count"}) {
         if (key_u(g, k) == 0) return std::string("missing or zero ") + arch->s + "." + k;
+    }
+    const int n_layers = (int) key_u(g, "block_count");
+    const int n_embd = (int) key_u(g, "embedding_length");
+    const int base_ff = (int) key_u(g, "feed_forward_length");
+    const bool has_bc = has_block_configs(g);
+    if (base_ff == 0 && !has_bc) {
+        return std::string("missing or zero ") + arch->s + ".feed_forward_length";
+    }
+    if (has_bc) {
+        const auto bcs = block_configs(g, n_layers, n_embd, base_ff);
+        for (int il = 0; il < n_layers; ++il) {
+            const BlockConfig& bc = bcs[(size_t) il];
+            if (!bc.ffn_no_op && bc.ffn_dim <= 0) {
+                return "llama_qwen3: missing or zero ffn_dim for layer " + std::to_string(il);
+            }
+        }
     }
     const uint64_t nh = key_u(g, "attention.head_count");
     const uint64_t nkv = key_u(g, "attention.head_count_kv", nh);
@@ -93,7 +178,11 @@ inline dense::Geometry geometry(const GgufFile& g, std::string& err) {
     }
     o.n_layers = (int) key_u(g, "block_count");
     o.n_embd = (int) key_u(g, "embedding_length");
-    o.n_ff = (int) key_u(g, "feed_forward_length");
+    const int base_ff = (int) key_u(g, "feed_forward_length");
+    const auto bcs = block_configs(g, o.n_layers, o.n_embd, base_ff);
+    int max_ff = base_ff;
+    for (const auto& bc : bcs) max_ff = std::max(max_ff, bc.ffn_dim);
+    o.n_ff = max_ff;
     if (const MetaValue* t = g.get("tokenizer.ggml.tokens")) o.n_vocab = (int) t->count;
     o.n_head = (int) key_u(g, "attention.head_count");
     o.n_kv = (int) key_u(g, "attention.head_count_kv", (uint64_t) o.n_head);
@@ -123,10 +212,13 @@ struct LayoutSummary {
     int kv_dim = 0;
     int n_vocab = 0;
     int sliding_window = 0;
+    int attn_layers = 0;
+    int ffn_layers = 0;
     bool qk_norm = false;
     bool attention_bias = false;
     bool tie_word_embeddings = false;
     int64_t kv_bytes_per_token_f16 = 0;
+    std::vector<BlockConfig> block_configs;
 };
 
 inline LayoutSummary layout_summary(const GgufFile& g, std::string& err) {
@@ -143,6 +235,11 @@ inline LayoutSummary layout_summary(const GgufFile& g, std::string& err) {
     s.kv_dim = geom.n_kv * geom.head_dim;
     s.n_vocab = geom.n_vocab;
     s.sliding_window = geom.sliding_window;
+    s.block_configs = block_configs(g, geom.n_layers, geom.n_embd, (int) key_u(g, "feed_forward_length"));
+    for (const BlockConfig& bc : s.block_configs) {
+        if (!bc.attention_no_op) ++s.attn_layers;
+        if (!bc.ffn_no_op) ++s.ffn_layers;
+    }
     const std::string arch = arch_prefix(g);
     s.qk_norm = key_b(g, "attention.qk_norm", arch == "qwen3") || g.find("blk.0.attn_q_norm.weight") != nullptr;
     s.attention_bias = key_b(g, "attention.bias", arch == "qwen2") || g.find("blk.0.attn_q.bias") != nullptr;
@@ -150,8 +247,8 @@ inline LayoutSummary layout_summary(const GgufFile& g, std::string& err) {
     if (!s.tie_word_embeddings && !g.tensors().empty() && g.find("output.weight") == nullptr) {
         s.tie_word_embeddings = true;
     }
-    // 2 tensors (K and V) * n_layers * n_kv * head_dim * 2 bytes (FP16)
-    s.kv_bytes_per_token_f16 = (int64_t) 2 * s.n_layers * s.n_kv * s.head_dim * 2;
+    // 2 tensors (K and V) * active attn_layers * n_kv * head_dim * 2 bytes (FP16)
+    s.kv_bytes_per_token_f16 = (int64_t) 2 * s.attn_layers * s.n_kv * s.head_dim * 2;
     return s;
 }
 

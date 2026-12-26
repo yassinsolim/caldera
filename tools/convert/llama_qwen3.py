@@ -28,6 +28,7 @@ TYPE_ID = {"F32": 0, "F16": 1, "Q8_0": 8, "BF16": 30, "F8_E4M3": 44}
 
 HF_ARCH_MAP = {
     "LlamaForCausalLM": "llama",
+    "DeciLMForCausalLM": "llama",
     "Qwen3ForCausalLM": "qwen3",
     "Qwen2ForCausalLM": "qwen2",
     "Phi3ForCausalLM": "phi3",
@@ -161,13 +162,43 @@ def _convert_hf(hf_dir: pathlib.Path, out: pathlib.Path, q8_0: bool, name: str |
     n_head = int(cfg["num_attention_heads"])
     n_kv = int(cfg.get("num_key_value_heads", n_head))
     head_dim = int(cfg.get("head_dim", n_embd // n_head))
+    base_ff = int(cfg.get("intermediate_size", 0))
+
+    raw_bcs = cfg.get("block_configs")
+    ffn_dims: list[int] = []
+    bc_kv: dict[str, object] = {}
+    if isinstance(raw_bcs, list):
+        for i, bc in enumerate(raw_bcs):
+            attn_cfg = (bc.get("attention") or {}) if isinstance(bc, dict) else {}
+            ffn_cfg = (bc.get("ffn") or {}) if isinstance(bc, dict) else {}
+            attn_no_op = bool(attn_cfg.get("no_op", False))
+            ffn_no_op = bool(ffn_cfg.get("no_op", False))
+            ffn_mult = ffn_cfg.get("ffn_mult")
+            if ffn_no_op:
+                ffn_dim = 0
+            elif ffn_cfg.get("ffn_dim"):
+                ffn_dim = int(ffn_cfg["ffn_dim"])
+            elif ffn_cfg.get("intermediate_size"):
+                ffn_dim = int(ffn_cfg["intermediate_size"])
+            elif ffn_mult is not None:
+                ffn_dim = int(round(float(ffn_mult) * n_embd))
+            else:
+                ffn_dim = base_ff
+            ffn_dims.append(ffn_dim)
+            bc_kv[f"{arch}.block_configs.{i}.attention_no_op"] = attn_no_op
+            bc_kv[f"{arch}.block_configs.{i}.ffn_no_op"] = ffn_no_op
+            bc_kv[f"{arch}.block_configs.{i}.ffn_dim"] = ffn_dim
+            if ffn_mult is not None:
+                bc_kv[f"{arch}.block_configs.{i}.ffn_mult"] = float(ffn_mult)
+
+    max_ff = max([d for d in ffn_dims if d > 0], default=base_ff)
 
     kv = {
         "general.architecture": arch,
         "general.name": model_name,
         f"{arch}.block_count": int(cfg["num_hidden_layers"]),
         f"{arch}.embedding_length": n_embd,
-        f"{arch}.feed_forward_length": int(cfg["intermediate_size"]),
+        f"{arch}.feed_forward_length": max_ff,
         f"{arch}.attention.head_count": n_head,
         f"{arch}.attention.head_count_kv": n_kv,
         f"{arch}.attention.key_length": head_dim,
@@ -177,6 +208,7 @@ def _convert_hf(hf_dir: pathlib.Path, out: pathlib.Path, q8_0: bool, name: str |
         f"{arch}.rope.dimension_count": head_dim,
         f"{arch}.rope.freq_base": float(cfg.get("rope_theta", 10000.0)),
     }
+    kv.update(bc_kv)
     if cfg.get("sliding_window"):
         kv[f"{arch}.attention.sliding_window"] = int(cfg["sliding_window"])
     if cfg.get("tie_word_embeddings"):

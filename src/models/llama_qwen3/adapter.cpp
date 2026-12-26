@@ -179,6 +179,7 @@ class Loaded final : public model::LoadedModel {
             w.head.w = w.embd;
         }
 
+        block_configs_ = block_configs(gg, g.n_layers, g.n_embd, g.n_ff);
         for (int il = 0; il < g.n_layers; ++il) {
             dense::Layer L;
             if (!layer(gg, g, il, L, err)) return false;
@@ -208,28 +209,36 @@ class Loaded final : public model::LoadedModel {
     bool layer(const GgufFile& gg, const dense::Geometry& g, int il, dense::Layer& L, std::string& err) {
         const int H = g.n_embd, AQ = g.n_head * g.head_dim, KV = g.n_kv * g.head_dim;
         const std::string p = "blk." + std::to_string(il) + ".";
+        const BlockConfig bc = (size_t) il < block_configs_.size() ? block_configs_[(size_t) il] : BlockConfig{};
         L.kind = dense::Mixer::Attention;
-        L.attn_norm = floats(gg, p + "attn_norm.weight", H, err);
-        L.ffn_norm = floats(gg, p + "ffn_norm.weight", H, err);
-        if (!L.attn_norm || !L.ffn_norm) return false;
-        if (!linear(gg, p + "attn_q", AQ, H, L.q, err) || !linear(gg, p + "attn_k", KV, H, L.k, err) ||
-            !linear(gg, p + "attn_v", KV, H, L.v, err) || !linear(gg, p + "attn_output", H, AQ, L.o, err))
-            return false;
-        L.q_norm = floats_opt(gg, p + "attn_q_norm.weight", g.head_dim, err);
-        if (!err.empty()) return false;
-        L.k_norm = floats_opt(gg, p + "attn_k_norm.weight", g.head_dim, err);
-        if (!err.empty()) return false;
-        L.q_bias = floats_opt(gg, p + "attn_q.bias", AQ, err);
-        if (!err.empty()) return false;
-        L.k_bias = floats_opt(gg, p + "attn_k.bias", KV, err);
-        if (!err.empty()) return false;
-        L.v_bias = floats_opt(gg, p + "attn_v.bias", KV, err);
-        if (!err.empty()) return false;
-        L.o_bias = floats_opt(gg, p + "attn_output.bias", H, err);
-        if (!err.empty()) return false;
-        if (!linear(gg, p + "ffn_gate", g.n_ff, H, L.gate, err) || !linear(gg, p + "ffn_up", g.n_ff, H, L.up, err) ||
-            !linear(gg, p + "ffn_down", H, g.n_ff, L.down, err))
-            return false;
+        if (!bc.attention_no_op) {
+            L.attn_norm = floats(gg, p + "attn_norm.weight", H, err);
+            if (!L.attn_norm) return false;
+            if (!linear(gg, p + "attn_q", AQ, H, L.q, err) || !linear(gg, p + "attn_k", KV, H, L.k, err) ||
+                !linear(gg, p + "attn_v", KV, H, L.v, err) || !linear(gg, p + "attn_output", H, AQ, L.o, err))
+                return false;
+            L.q_norm = floats_opt(gg, p + "attn_q_norm.weight", g.head_dim, err);
+            if (!err.empty()) return false;
+            L.k_norm = floats_opt(gg, p + "attn_k_norm.weight", g.head_dim, err);
+            if (!err.empty()) return false;
+            L.q_bias = floats_opt(gg, p + "attn_q.bias", AQ, err);
+            if (!err.empty()) return false;
+            L.k_bias = floats_opt(gg, p + "attn_k.bias", KV, err);
+            if (!err.empty()) return false;
+            L.v_bias = floats_opt(gg, p + "attn_v.bias", KV, err);
+            if (!err.empty()) return false;
+            L.o_bias = floats_opt(gg, p + "attn_output.bias", H, err);
+            if (!err.empty()) return false;
+        }
+        if (!bc.ffn_no_op) {
+            const int ffn_dim = bc.ffn_dim > 0 ? bc.ffn_dim : g.n_ff;
+            L.ffn_norm = floats(gg, p + "ffn_norm.weight", H, err);
+            if (!L.ffn_norm) return false;
+            if (!linear(gg, p + "ffn_gate", ffn_dim, H, L.gate, err) ||
+                !linear(gg, p + "ffn_up", ffn_dim, H, L.up, err) ||
+                !linear(gg, p + "ffn_down", H, ffn_dim, L.down, err))
+                return false;
+        }
         return true;
     }
 
@@ -339,6 +348,7 @@ class Loaded final : public model::LoadedModel {
 
     model::ModelDesc desc_;
     dense::ModelPtr model_;
+    std::vector<BlockConfig> block_configs_;
     std::map<std::string, TensorInfo> tensors_;
     struct Block {
         uint8_t* base = nullptr;

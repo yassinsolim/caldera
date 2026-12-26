@@ -154,6 +154,104 @@ bool check_model(const Expected& e) {
     return true;
 }
 
+bool check_nemotron_super_49b_block_configs() {
+    // Llama-3_3-Nemotron-Super-49B-v1_5: 80 layers, H=8192, 64 Q heads, 8 KV heads, head_dim=128,
+    // heterogeneous block_configs with full layers, attention-only layers, FFN-only layers, and varied ffn_mult.
+    GgufBuilder b;
+    const std::string a = "llama";
+    constexpr int n_layers = 80;
+    constexpr int n_embd = 8192;
+    constexpr int n_head = 64;
+    constexpr int n_kv = 8;
+    constexpr int head_dim = 128;
+    constexpr int n_vocab = 128256;
+
+    b.add_str("general.architecture", a);
+    b.add_u32(a + ".block_count", n_layers);
+    b.add_u32(a + ".embedding_length", n_embd);
+    b.add_u32(a + ".attention.head_count", n_head);
+    b.add_u32(a + ".attention.head_count_kv", n_kv);
+    b.add_u32(a + ".attention.key_length", head_dim);
+    b.add_u32(a + ".attention.value_length", head_dim);
+    b.add_u32(a + ".context_length", 131072);
+    b.add_u32(a + ".rope.dimension_count", head_dim);
+    b.add_f32(a + ".rope.freq_base", 500000.0f);
+    b.add_f32(a + ".attention.layer_norm_rms_epsilon", 1e-5f);
+    b.add_vocab(n_vocab);
+
+    int expected_attn = 0;
+    int expected_ffn = 0;
+    for (int il = 0; il < n_layers; ++il) {
+        const std::string p = a + ".block_configs." + std::to_string(il) + ".";
+        bool attn_noop = false;
+        bool ffn_noop = false;
+        float ffn_mult = 2.625f;  // 21504
+
+        if (il % 10 == 3) {
+            // Attention-only layer
+            ffn_noop = true;
+            ffn_mult = 0.0f;
+        } else if (il % 10 == 7) {
+            // FFN-only layer
+            attn_noop = true;
+            ffn_mult = 1.3125f;  // 10752
+        } else if (il % 10 == 9) {
+            // Wide FFN layer
+            ffn_mult = 4.375f;   // 35840
+        }
+
+        b.add_bool(p + "attention_no_op", attn_noop);
+        b.add_bool(p + "ffn_no_op", ffn_noop);
+        if (!ffn_noop) {
+            b.add_f32(p + "ffn_mult", ffn_mult);
+            ++expected_ffn;
+        }
+        if (!attn_noop) ++expected_attn;
+    }
+
+    const std::string path = b.write_temp("nemotron_super_49b");
+    GgufFile g(path);
+    std::remove(path.c_str());
+
+    std::string err;
+    const LayoutSummary s = layout_summary(g, err);
+    if (!err.empty()) {
+        std::fprintf(stderr, "FAIL nemotron_super_49b: %s\n", err.c_str());
+        return false;
+    }
+    if (s.n_layers != n_layers || s.n_embd != n_embd || s.n_ff != 35840 ||
+        s.attn_layers != expected_attn || s.ffn_layers != expected_ffn ||
+        s.block_configs.size() != (size_t) n_layers) {
+        std::fprintf(stderr, "FAIL nemotron_super_49b: summary mismatch (n_ff=%d attn=%d ffn=%d)\n",
+                     s.n_ff, s.attn_layers, s.ffn_layers);
+        return false;
+    }
+    const int64_t want_kv = (int64_t) 2 * expected_attn * n_kv * head_dim * 2;
+    if (s.kv_bytes_per_token_f16 != want_kv) {
+        std::fprintf(stderr, "FAIL nemotron_super_49b: kv_bytes=%lld want %lld\n",
+                     (long long) s.kv_bytes_per_token_f16, (long long) want_kv);
+        return false;
+    }
+    // Check specific layers: 0 (full 21504), 3 (attn-only), 7 (ffn-only 10752), 9 (full 35840)
+    if (s.block_configs[0].attention_no_op || s.block_configs[0].ffn_no_op || s.block_configs[0].ffn_dim != 21504) {
+        std::fprintf(stderr, "FAIL nemotron_super_49b: layer 0 mismatch\n");
+        return false;
+    }
+    if (s.block_configs[3].attention_no_op || !s.block_configs[3].ffn_no_op || s.block_configs[3].ffn_dim != 0) {
+        std::fprintf(stderr, "FAIL nemotron_super_49b: layer 3 (attn-only) mismatch\n");
+        return false;
+    }
+    if (!s.block_configs[7].attention_no_op || s.block_configs[7].ffn_no_op || s.block_configs[7].ffn_dim != 10752) {
+        std::fprintf(stderr, "FAIL nemotron_super_49b: layer 7 (ffn-only) mismatch\n");
+        return false;
+    }
+    if (s.block_configs[9].attention_no_op || s.block_configs[9].ffn_no_op || s.block_configs[9].ffn_dim != 35840) {
+        std::fprintf(stderr, "FAIL nemotron_super_49b: layer 9 (wide ffn) mismatch\n");
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -170,6 +268,7 @@ int main() {
     for (const auto& c : cases) {
         if (!check_model(c)) return 1;
     }
+    if (!check_nemotron_super_49b_block_configs()) return 1;
 
     // Check linear_type_error guards
     if (linear_type_error("blk.0.attn_q", kTypeQ8_0, 4096, 4096) != "") return 1;
