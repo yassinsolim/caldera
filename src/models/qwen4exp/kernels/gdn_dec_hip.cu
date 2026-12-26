@@ -74,7 +74,13 @@ __global__ __launch_bounds__(512, 1) void rec_fused_hip_kernel(DecRecArgs a, int
     float* const base = state_rw + ((size_t) (rg * 32) * a.h_v + head) * kStateDim + col;
     float s[32];
 #pragma unroll
-    for (int r = 0; r < 32; ++r) s[r] = base[r * row_stride];
+    for (int r = 0; r < 32; ++r) {
+#if defined(__gfx1151__)
+        s[r] = __builtin_nontemporal_load(&base[r * row_stride]);
+#else
+        s[r] = base[r * row_stride];
+#endif
+    }
 
     // 2. Alpha / beta projections (1 warp per token, exact ab_pair<NJ> order).
     const int warp_id = tid >> 5;
@@ -276,7 +282,13 @@ __global__ __launch_bounds__(512, 1) void rec_fused_hip_kernel(DecRecArgs a, int
     // 6. Coalesced in-place state writeback for T == 1.
     if (in_place) {
 #pragma unroll
-        for (int r = 0; r < 32; ++r) base[r * row_stride] = s[r];
+        for (int r = 0; r < 32; ++r) {
+#if defined(__gfx1151__)
+            __builtin_nontemporal_store(s[r], &base[r * row_stride]);
+#else
+            base[r * row_stride] = s[r];
+#endif
+        }
     }
 }
 

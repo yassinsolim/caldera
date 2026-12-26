@@ -1921,7 +1921,11 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
                 {
                     const uint32_t* tp0 = w + band_words<K2, N>(8 * nb + 4 * half_out + n8_base, kt_n) + k_off;
 #pragma unroll
+#if defined(__gfx1151__)
+                    for (int q = 0; q < LW::NW; ++q) cur_w[q] = __builtin_nontemporal_load(tp0 + lw.idx[q]);
+#else
                     for (int q = 0; q < LW::NW; ++q) cur_w[q] = __ldg(tp0 + lw.idx[q]);
+#endif
                 }
 #pragma unroll
                 for (int iter = 0; iter < 2; ++iter) {
@@ -1929,7 +1933,11 @@ __device__ void exl3_dequant_stage(const DqMat& M, int kb, int nb) {
                     if (iter == 0) {
                         const uint32_t* tp_nxt = w + band_words<K2, N>(8 * nb + 4 * half_out + n8_base + 2, kt_n) + k_off;
 #pragma unroll
+#if defined(__gfx1151__)
+                        for (int q = 0; q < LW::NW; ++q) nxt_w[q] = __builtin_nontemporal_load(tp_nxt + lw.idx[q]);
+#else
                         for (int q = 0; q < LW::NW; ++q) nxt_w[q] = __ldg(tp_nxt + lw.idx[q]);
+#endif
                     }
                     uint32_t st[8];
                     lw.states(cur_w, st);

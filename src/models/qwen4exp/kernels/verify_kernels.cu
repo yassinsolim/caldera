@@ -356,7 +356,13 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
                 float* base = a.state + (size_t) l * a.state_stride + ((size_t) (rg * RPG) * a.h_v + head) * S + col;
                 float s[RPG];
 #pragma unroll
-                for (int r = 0; r < RPG; ++r) s[r] = base[r * row_stride];
+                for (int r = 0; r < RPG; ++r) {
+#if defined(__gfx1151__)
+                    s[r] = __builtin_nontemporal_load(&base[r * row_stride]);
+#else
+                    s[r] = base[r * row_stride];
+#endif
+                }
                 for (int t = 0; t < n; ++t) {
                     const float* ht = hbuf + (size_t) t * a.C;
                     const float gt = __expf(gate[(size_t) t * a.h_v + head]);
@@ -377,7 +383,13 @@ __device__ __forceinline__ void commit_drain(const GdnCommitLayers& a, int n, in
                     for (int r = 0; r < RPG; ++r) s[r] = fmaf(gt, s[r], sk[rg * RPG + r] * delta);
                 }
 #pragma unroll
-                for (int r = 0; r < RPG; ++r) base[r * row_stride] = s[r];
+                for (int r = 0; r < RPG; ++r) {
+#if defined(__gfx1151__)
+                    __builtin_nontemporal_store(s[r], &base[r * row_stride]);
+#else
+                    base[r * row_stride] = s[r];
+#endif
+                }
             } else {
                 gdn_conv_commit_n(a.state + (size_t) l * a.state_stride + (size_t) S * a.h_v * S,
                                   a.qkv + (size_t) l * a.h_stride, a.C, n,
