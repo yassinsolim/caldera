@@ -847,7 +847,7 @@ template<int TY> struct Split;
 // per-entry ones, which call Fmt<TY>::dot per column (the launchers test kSplit at compile time, so the multi kernels
 // are never instantiated for a type without a Split).
 template<int TY> inline constexpr bool kSplit = false;
-template<int TY> inline constexpr bool kStageIqGrid = (TY == 16 || TY == 17 || TY == 18 || TY == 19 || TY == 22 || TY == 29);
+template<int TY> inline constexpr bool kStageIqGrid = (TY == 16 || TY == 17 || TY == 18 || TY == 19 || TY == 21 || TY == 22 || TY == 29);
 
 template<> inline constexpr bool kSplit<16> = true;
 template<> struct Split<16> {   // IQ2_XXS
@@ -988,16 +988,19 @@ template<> inline constexpr bool kSplit<21> = true;
 template<> struct Split<21> {   // IQ3_S
     struct W { int g[8]; int ls; float dw; };
     template<bool STAGE_GRID = false>
-    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ = nullptr) {
+    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ s_grid = nullptr) {
         const block_iq3_s* bq3 = (const block_iq3_s*) vbq + kbx;
         const int2 qs_packed = make_int2(get_int_b2(bq3->qs, iqs + 0), get_int_b2(bq3->qs, iqs + 1));
         const int qh = bq3->qh[iqs / 2];
         const int signs_packed_32 = get_int_b2(bq3->signs, iqs / 2);
+        const uint32_t* grid_lut;
+        if constexpr (STAGE_GRID) grid_lut = s_grid;
+        else grid_lut = iq3s_grid;
         W r;
 #pragma unroll
         for (int l0 = 0; l0 < 8; l0 += 2) {
-            const int2 grid_pos = make_int2(iq3s_grid[packed_byte(qs_packed, l0 + 0) | ((qh << (8 - l0)) & 0x100)],
-                                            iq3s_grid[packed_byte(qs_packed, l0 + 1) | ((qh << (7 - l0)) & 0x100)]);
+            const int2 grid_pos = make_int2(grid_lut[packed_byte(qs_packed, l0 + 0) | ((qh << (8 - l0)) & 0x100)],
+                                            grid_lut[packed_byte(qs_packed, l0 + 1) | ((qh << (7 - l0)) & 0x100)]);
             const uint32_t sgn = packed_byte(signs_packed_32, l0 / 2);
             const int signs0 = __vcmpne4(((sgn & 0x03) << 7) | ((sgn & 0x0C) << 21), 0x00000000);
             const int signs1 = __vcmpne4(((sgn & 0x30) << 3) | ((sgn & 0xC0) << 17), 0x00000000);
@@ -1739,6 +1742,12 @@ __device__ __forceinline__ const uint32_t* stage_iq_grid(uint32_t* s_buf, int ti
         for (int i = tid; i < 256; i += nthreads) s_buf[i] = iq3xxs_grid[i];
         __syncthreads();
         return s_buf;
+    } else if constexpr (TY == 21) {
+        uint2* dst = (uint2*) s_buf;
+        const uint2* src = (const uint2*) iq3s_grid;
+        for (int i = tid; i < 256; i += nthreads) dst[i] = src[i];
+        __syncthreads();
+        return s_buf;
     } else if constexpr (TY == 29 || TY == 19) {
         uint2* dst = (uint2*) s_buf;
         const uint2* src = (const uint2*) iq1s_grid_gpu;
@@ -1752,7 +1761,7 @@ __device__ __forceinline__ const uint32_t* stage_iq_grid(uint32_t* s_buf, int ti
 
 template<int TY, bool STAGE_GRID = kStageIqGrid<TY>>
 struct IqGridWords {
-    static constexpr int value = !STAGE_GRID ? 4 : (TY == 22 || TY == 29 || TY == 19) ? 2048 : (TY == 17) ? 1024 : (TY == 16) ? 512 :
+    static constexpr int value = !STAGE_GRID ? 4 : (TY == 22 || TY == 29 || TY == 19) ? 2048 : (TY == 17) ? 1024 : (TY == 16 || TY == 21) ? 512 :
                                  (TY == 18) ? 256 : 4;
 };
 
@@ -2479,6 +2488,8 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
                                                                 float* __restrict__ out) {
     const int ng = *n_groups;
     if (blockIdx.y >= ng) return;
+    alignas(16) __shared__ uint32_t s_grid_buf[IqGridWords<TD, kStageIqGrid<TD>>::value];
+    const uint32_t* s_grid = stage_iq_grid<TD, kStageIqGrid<TD>>(s_grid_buf, threadIdx.x, 256);
     constexpr bool PRE = DEP && TD == 20;
     // PRE: this thread's weight words for the block's first group are loaded before the wait (the weights do not
     // depend on the previous kernel), so the first entry batch starts with them in registers
@@ -2635,13 +2646,13 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
                     if (n == 1) {
                         const int off1[1] = { 0 };
                         float s1[1];
-                        row_dot_multi<TD, 1, true>(wr, s_hq, off1, 1, nb, lane, s1);
+                        row_dot_multi<TD, 1, true, kStageIqGrid<TD>>(wr, s_hq, off1, 1, nb, lane, s1, s_grid);
                         tail_scale<TD>(s1, sc);
                         if (lane == 0) out[(size_t) ent_dst[e] * L.n_embd + r] = s1[0];
                     } else if (n == 2) {
                         const int off2[2] = { 0, 20 };
                         float s2[2];
-                        row_dot_multi<TD, 2, true>(wr, s_hq, off2, 2, nb, lane, s2);
+                        row_dot_multi<TD, 2, true, kStageIqGrid<TD>>(wr, s_hq, off2, 2, nb, lane, s2, s_grid);
                         tail_scale<TD>(s2, sc);
                         if (lane < 2) out[(size_t) ent_dst[e + lane] * L.n_embd + r] = s2[lane];
                     } else {
@@ -2649,7 +2660,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
 #pragma unroll
                         for (int c = 0; c < GRP_NC; ++c) off[c] = min(c, n - 1) * 20;
                         float s[GRP_NC];
-                        row_dot_multi<TD, GRP_NC>(wr, s_hq, off, n, nb, lane, s);
+                        row_dot_multi<TD, GRP_NC, false, kStageIqGrid<TD>>(wr, s_hq, off, n, nb, lane, s, s_grid);
                         tail_scale<TD>(s, sc);
 #pragma unroll
                         for (int c = 0; c < GRP_NC; ++c)
@@ -2663,13 +2674,13 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
                 if (n == 1) {
                     const int off1[1] = { e * hb };
                     float s1[1];
-                    row_dot_multi<TD, 1, true, false, KC>(wr, hq, off1, 1, nb, lane, s1);
+                    row_dot_multi<TD, 1, true, kStageIqGrid<TD>, KC>(wr, hq, off1, 1, nb, lane, s1, s_grid);
                     tail_scale<TD>(s1, sc);
                     if (lane == 0) out[(size_t) ent_dst[e] * L.n_embd + r] = s1[0];
                 } else if (n == 2) {
                     const int off2[2] = { e * hb, (e + 1) * hb };
                     float s2[2];
-                    row_dot_multi<TD, 2, true, false, KC>(wr, hq, off2, 2, nb, lane, s2);
+                    row_dot_multi<TD, 2, true, kStageIqGrid<TD>, KC>(wr, hq, off2, 2, nb, lane, s2, s_grid);
                     tail_scale<TD>(s2, sc);
                     if (lane < 2) out[(size_t) ent_dst[e + lane] * L.n_embd + r] = s2[lane];
                 } else {
@@ -2677,7 +2688,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
 #pragma unroll
                     for (int c = 0; c < GRP_NC; ++c) off[c] = (e + min(c, n - 1)) * hb;
                     float s[GRP_NC];
-                    row_dot_multi<TD, GRP_NC, false, false, KC>(wr, hq, off, n, nb, lane, s);
+                    row_dot_multi<TD, GRP_NC, false, kStageIqGrid<TD>, KC>(wr, hq, off, n, nb, lane, s, s_grid);
                     tail_scale<TD>(s, sc);
 #pragma unroll
                     for (int c = 0; c < GRP_NC; ++c)
@@ -2693,9 +2704,9 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
 // the xor-16 and xor-8 steps inside the lane, the last three across the eight.  The same bits as row_dot_multi with
 // every lane busy (a K of 72, n_ff 2304, leaves 24 of 32 lanes idle in row_dot_multi's third pass).
 // KC > 0: K == KC at compile time (unrolled, as row_dot_multi's KC).
-template<int TY, int NC, bool EXACT_N = false, int KC = 0>
+template<int TY, int NC, bool EXACT_N = false, int KC = 0, bool STAGE_GRID = false>
 __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_1* x, const int (&off)[NC], int n,
-                                             int K, int t, float (&s)[NC]) {
+                                             int K, int t, float (&s)[NC], const uint32_t* __restrict__ s_grid = nullptr) {
     using F = Fmt<TY>;
     using S = Split<TY>;
     float a[4][NC];
@@ -2736,7 +2747,7 @@ __device__ __forceinline__ void row_dot_sub8(const uint8_t* row, const block_q8_
         for (int c = 0; c < NC; ++c) a[i][c] = 0.0f;
         const auto call = [&](int k) {
             const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
-            const typename S::W w = S::load(row, kbx, iqs);
+            const typename S::W w = S::template load<STAGE_GRID>(row, kbx, iqs, s_grid);
 #pragma unroll
             for (int c = 0; c < NC; ++c)
                 if (EXACT_N || c < n) a[i][c] += S::apply(w, x + off[c] + kbx * (F::qk / 32), iqs);
@@ -2784,6 +2795,8 @@ __global__ void __launch_bounds__(256) native_down_sub8_kernel(const unsigned lo
                                                                float* __restrict__ out) {
     const int ng = *n_groups;
     if (blockIdx.y >= ng) return;
+    alignas(16) __shared__ uint32_t s_grid_buf[IqGridWords<TD, kStageIqGrid<TD>>::value];
+    const uint32_t* s_grid = stage_iq_grid<TD, kStageIqGrid<TD>>(s_grid_buf, threadIdx.x, 256);
     if constexpr (DEP) {
         const int r0 = blockIdx.x * kDownSub8Rows, nr = min(kDownSub8Rows, (int) L.n_embd - r0);
         const uint8_t* p = (const uint8_t*) grp_ptr[blockIdx.y] + L.down_off + (size_t) r0 * L.d_row;
@@ -2808,13 +2821,13 @@ __global__ void __launch_bounds__(256) native_down_sub8_kernel(const unsigned lo
             if (n == 1) {
                 const int off1[1] = { e * hb };
                 float s1[1];
-                row_dot_sub8<TD, 1, true, kSub8Kc>(wr, hq, off1, 1, K, t, s1);
+                row_dot_sub8<TD, 1, true, kSub8Kc, kStageIqGrid<TD>>(wr, hq, off1, 1, K, t, s1, s_grid);
                 tail_scale<TD>(s1, sc);
                 if (t == 0) out[(size_t) ent_dst[e] * L.n_embd + r] = s1[0];
             } else if (n == 2) {
                 const int off2[2] = { e * hb, (e + 1) * hb };
                 float s2[2];
-                row_dot_sub8<TD, 2, true, kSub8Kc>(wr, hq, off2, 2, K, t, s2);
+                row_dot_sub8<TD, 2, true, kSub8Kc, kStageIqGrid<TD>>(wr, hq, off2, 2, K, t, s2, s_grid);
                 tail_scale<TD>(s2, sc);
                 if (t < 2) out[(size_t) ent_dst[e + t] * L.n_embd + r] = t == 0 ? s2[0] : s2[1];
             } else {
@@ -2822,7 +2835,7 @@ __global__ void __launch_bounds__(256) native_down_sub8_kernel(const unsigned lo
 #pragma unroll
                 for (int c = 0; c < GRP_NC; ++c) off[c] = (e + min(c, n - 1)) * hb;
                 float s[GRP_NC];
-                row_dot_sub8<TD, GRP_NC, false, kSub8Kc>(wr, hq, off, n, K, t, s);
+                row_dot_sub8<TD, GRP_NC, false, kSub8Kc, kStageIqGrid<TD>>(wr, hq, off, n, K, t, s, s_grid);
                 tail_scale<TD>(s, sc);
 #pragma unroll
                 for (int c = 0; c < GRP_NC; ++c)

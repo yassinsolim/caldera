@@ -338,6 +338,105 @@ void unit_tests() {
             check(k == 0, "propose_series digit_run stops on width-growth carry 99->100");
         }
     }
+    {   // index_prompt_views: line-number-stripped and JSON-escaped matching
+        static char byte_table[256];
+        for (int i = 0; i < 256; ++i) byte_table[i] = (char) i;
+        auto bytes = [](int32_t id) -> std::string_view {
+            if (id < 0 || id >= 256) return {};
+            return {&byte_table[id], 1};
+        };
+        auto encode = [](std::string_view s, std::vector<int32_t>& out) -> bool {
+            out.clear();
+            out.reserve(s.size());
+            for (unsigned char c : s) out.push_back((int32_t) c);
+            return true;
+        };
+        auto append_str = [](SuffixDrafter& d, std::string_view s) {
+            std::vector<int32_t> ids;
+            for (unsigned char c : s) ids.push_back((int32_t) c);
+            d.append(ids.data(), ids.size());
+        };
+        auto to_str = [](const int32_t* ids, int n) {
+            std::string s;
+            for (int i = 0; i < n; ++i) s.push_back((char) ids[i]);
+            return s;
+        };
+
+        // 1) Numbered listing (`10|...`, `11|...`, `12|...`) -> unnumbered code output
+        {
+            SuffixDrafter d;
+            append_str(d, "10|int foo(int x) {\n11|    return x + 1;\n12|}\n");
+            d.index_prompt_views(bytes, encode);
+            // Output starts unnumbered: "int foo(int x) {\n"
+            append_str(d, "int foo(int x) {\n");
+            int32_t out[32] = {};
+            const int k = d.propose(32, out);
+            check(k > 0 && to_str(out, k) == "    return x + 1;\n}\n",
+                  "line-number-stripped pipe prefix matches unnumbered code");
+            check(d.last_match() >= 17, "line-number-stripped match length covers whole prefix");
+
+            // Also check propose_after
+            std::vector<int32_t> extra;
+            for (unsigned char c : std::string_view("    return")) extra.push_back((int32_t) c);
+            int m = 0;
+            const int k2 = d.propose_after(extra.data(), extra.size(), 16, out, &m);
+            check(k2 > 0 && to_str(out, k2).rfind(" x + 1;\n}\n", 0) == 0,
+                  "propose_after matches line-number-stripped view");
+
+            // reset() clears auxiliary index too
+            d.reset();
+            append_str(d, "int foo(int x) {\n");
+            check(d.propose(16, out) == 0, "reset clears auxiliary prompt views");
+        }
+
+        // 2) `cat -n` tab format + `grep -n` colon format + padded ` | ` format
+        {
+            SuffixDrafter d;
+            append_str(d, "   1\talpha_one();\n   2\tbeta_two();\n");
+            d.append(256);   // control token boundary
+            append_str(d, "100:gamma_three();\n101:delta_four();\n");
+            d.append(256);
+            append_str(d, " 5 | epsilon_five();\n 6 | zeta_six();\n");
+            d.index_prompt_views(bytes, encode);
+
+            append_str(d, "alpha_one();\n");
+            int32_t out[32] = {};
+            int k = d.propose(32, out);
+            check(k > 0 && to_str(out, k).rfind("beta_two();\n", 0) == 0, "tab line-number prefix stripped");
+
+            d.append(256);
+            append_str(d, "gamma_three();\n");
+            k = d.propose(32, out);
+            check(k > 0 && to_str(out, k).rfind("delta_four();\n", 0) == 0, "colon line-number prefix stripped");
+
+            d.append(256);
+            append_str(d, "epsilon_five();\n");
+            k = d.propose(32, out);
+            check(k > 0 && to_str(out, k).rfind("zeta_six();\n", 0) == 0, "padded pipe line-number prefix stripped");
+        }
+
+        // 3) JSON-escaped output matching raw prompt code AND numbered prompt code
+        {
+            SuffixDrafter d;
+            append_str(d, "if (s == \"ok\") {\n\treturn 42;\n}\n");
+            d.index_prompt_views(bytes, encode);
+            append_str(d, "{\"code\": \"if (s == \\\"ok\\\") {\\n");
+            int32_t out[32] = {};
+            const int k = d.propose(32, out);
+            check(k > 0 && to_str(out, k) == "\\treturn 42;\\n}\\n",
+                  "JSON-escaped view matches raw prompt code");
+        }
+        {
+            SuffixDrafter d;
+            append_str(d, "1|const char* msg = \"hi\";\n2|return msg;\n");
+            d.index_prompt_views(bytes, encode);
+            append_str(d, "\"const char* msg = \\\"hi\\\";\\n");
+            int32_t out[32] = {};
+            const int k = d.propose(32, out);
+            check(k > 0 && to_str(out, k) == "return msg;\\n",
+                  "JSON-escaped stripped view matches numbered prompt code");
+        }
+    }
     std::printf("suffix_drafter unit tests: %s\n", g_fail ? "FAILED" : "OK");
 }
 }  // namespace

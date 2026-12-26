@@ -1339,8 +1339,18 @@ public:
         drafts_.assign((size_t) max_window(), 0);
         conf_.assign((size_t) max_window(), 0.0f);
         sbuf_.assign((size_t) max_window(), 0);
-        if (rt_.sfx && (!in_slot || solo_req) && !sfx_sync_.consume_synced(ids32.size()))
+        if (rt_.sfx && (!in_slot || solo_req) && !sfx_sync_.consume_synced(ids32.size())) {
             rt_.sfx->sync(ids32.data(), ids32.size());
+            if (runtime_.text_tokenizer.loaded()) {
+                rt_.sfx->index_prompt_views(
+                    [this](int32_t id) { return runtime_.token_bytes(id); },
+                    [this](std::string_view s, std::vector<int32_t>& ids) {
+                        return runtime_.text_tokenizer.encode_proposal(s, ids) &&
+                               std::all_of(ids.begin(), ids.end(),
+                                           [this](int32_t id) { return id >= 0 && id < runtime_.n_vocab; });
+                    });
+            }
+        }
     }
     void decode_stats_begin() {
         if (basalt::core::DecodeHostTiming::current != nullptr)
@@ -1637,6 +1647,15 @@ private:
         const size_t count = ids32.size();
         sfx_sync_.start(eligible, [this, data, count]() {
             rt_.sfx->sync(data, count);
+            if (runtime_.text_tokenizer.loaded()) {
+                rt_.sfx->index_prompt_views(
+                    [this](int32_t id) { return runtime_.token_bytes(id); },
+                    [this](std::string_view s, std::vector<int32_t>& ids) {
+                        return runtime_.text_tokenizer.encode_proposal(s, ids) &&
+                               std::all_of(ids.begin(), ids.end(),
+                                           [this](int32_t id) { return id >= 0 && id < runtime_.n_vocab; });
+                    });
+            }
         });
     }
     void prompt_sfx_end() override { sfx_sync_.finish(ids32.size()); }

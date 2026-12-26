@@ -36,6 +36,11 @@ public:
     void append(const int32_t* tokens, size_t n);
     void append(int32_t token) { append(&token, 1); }
 
+    /// Index auxiliary views (line-number-stripped and JSON-escaped) of the current prompt history so
+    /// unnumbered or JSON-escaped outputs match numbered/raw prompt code. Idempotent for the current history size.
+    void index_prompt_views(const std::function<std::string_view(int32_t)>& bytes,
+                            const std::function<bool(std::string_view, std::vector<int32_t>&)>& encode);
+
     /// Write up to `max_k` proposed next tokens to `out`; returns how many (0 = no match of at least min_match).
     int propose(int max_k, int32_t* out);
     /// Propose next tokens as if `extra[0..extra_n)` were appended to the history, without mutating the index.
@@ -80,6 +85,22 @@ private:
     size_t max_cap_ = 1;
     size_t used_[2] = {0, 0};   // the slots in use in table_ and long_
     int last_match_ = 0;
+
+    // Auxiliary index for line-number-stripped and JSON-escaped prompt views (empty until index_prompt_views finds any).
+    void reset_aux();
+    void grow_aux();
+    Slot* find_aux_slot(std::vector<Slot>& table, uint64_t key, bool insert);
+    const Slot* find_aux_slot_ro(const std::vector<Slot>& table, uint64_t key) const;
+    void append_aux(const int32_t* tokens, size_t n);
+    uint64_t aux_key_at(size_t end) const;
+    uint64_t aux_long_key_at(size_t end) const;
+
+    std::vector<int32_t> aux_hist_;   // -1 separates disjoint segments
+    std::vector<Slot> aux_table_, aux_long_;
+    std::vector<uint32_t> aux_dirty_;
+    size_t aux_mask_ = 0;
+    size_t aux_used_[2] = {0, 0};
+    size_t aux_indexed_n_ = 0;
 };
 
 }  // namespace basalt::spec
