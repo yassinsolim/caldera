@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
     std::normal_distribution<float> nd(0.f, 1.f);
     auto randv = [&](size_t n, float sc, float off) { std::vector<float> v(n); for (auto& x : v) x = off + sc * nd(rng); return v; };
     std::vector<uint16_t> conv(4 * (size_t) D);
-    for (auto& w : conv) w = __builtin_bit_cast(uint16_t, (_Float16)(0.3f * nd(rng)));
+    for (auto& w : conv) { const __half h = __float2half(0.3f * nd(rng)); std::memcpy(&w, &h, 2); }
     const auto h_R = randv((size_t) MT * D, 1.0f, 0.0f), h_bo = randv((size_t) MT * N, 0.5f, 0.0f),
                h_inj = randv((size_t) MT * H, 2.0f, 0.0f), h_key = randv((size_t) MT * D, 0.2f, 0.0f),
                h_val = randv((size_t) MT * N, 0.5f, 0.0f), h_hist = randv((size_t) HS, 1.0f, 0.0f),

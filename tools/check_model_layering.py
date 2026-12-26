@@ -88,6 +88,8 @@ WIDTH_OK = {
     "include/basalt/prefill/moe_mmq.hpp": "the Q2_0 blob layout of that format's instance",
     "include/basalt/kernels/cpu/expert.hpp": "the capacity of the Q8_1 activation block, not a model width",
     "src/kernels/cpu/kq_avx2.cpp": "a loop bound in a comment",
+    "include/basalt/diffusion/zimage.hpp": "diffusion model ffn_dim (10240) and cap_feat_dim (2560), not a language model width",
+    "include/basalt/model/flag_defaults.hpp": "2560 MiB, a RAM floor",
 }
 hits = []
 for f in tracked:

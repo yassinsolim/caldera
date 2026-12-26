@@ -13,6 +13,17 @@
     {"id": "Gemma-4-12B", "name": "Gemma 4 12B", "type": "dense", "maxContext": 262144, "input": ["text"], "maxGpus": 1, "expertsInRam": false, "pack": "https://huggingface.co/jesdga/Gemma-4-Basalt", "guide": "gemma4.md"},
     {"id": "GLM-5.3-Flash", "name": "GLM-5.3-Flash", "type": "moe", "maxContext": 1048576, "input": ["text"], "maxGpus": 2, "expertsInRam": true, "pack": null, "guide": "glm-5-3-flash.md"},
     {"id": "Mistral-5-Nano", "name": "Mistral 5 Nano", "type": "moe", "maxContext": 262144, "input": ["text", "image"], "maxGpus": 1, "expertsInRam": true, "pack": null, "guide": "index.md"},
-    {"id": "Muse-Glimmer-1.5-30B", "name": "Muse Glimmer 1.5 30B", "type": "moe", "maxContext": 262144, "input": ["text", "image"], "maxGpus": 8, "expertsInRam": true, "pack": null, "guide": "index.md"}
+    {"id": "Muse-Glimmer-1.5-30B", "name": "Muse Glimmer 1.5 30B", "type": "moe", "maxContext": 262144, "input": ["text", "image"], "maxGpus": 8, "expertsInRam": true, "pack": null, "guide": "index.md"},
+    {"id": "Llama-3.1-8B", "name": "Llama 3.1 8B", "type": "dense", "maxContext": 131072, "input": ["text"], "maxGpus": 1, "expertsInRam": false, "pack": null, "guide": "index.md"},
+    {"id": "Qwen3-8B", "name": "Qwen3 8B", "type": "dense", "maxContext": 40960, "input": ["text"], "maxGpus": 1, "expertsInRam": false, "pack": null, "guide": "index.md"},
+    {"id": "Qwen2.5-7B", "name": "Qwen2.5 7B", "type": "dense", "maxContext": 32768, "input": ["text"], "maxGpus": 1, "expertsInRam": false, "pack": null, "guide": "index.md"},
+    {"id": "Phi-4-14B", "name": "Phi-4 14B", "type": "dense", "maxContext": 16384, "input": ["text"], "maxGpus": 1, "expertsInRam": false, "pack": null, "guide": "index.md"},
+    {"id": "Mistral-7B", "name": "Mistral 7B", "type": "dense", "maxContext": 32768, "input": ["text"], "maxGpus": 1, "expertsInRam": false, "pack": null, "guide": "index.md"},
+    {"id": "Nemotron-H", "name": "Nemotron-H", "type": "moe", "maxContext": 131072, "input": ["text"], "maxGpus": 1, "expertsInRam": true, "pack": null, "guide": "index.md"},
+    {"id": "Qwen3-30B-A3B", "name": "Qwen3 30B A3B", "type": "moe", "maxContext": 40960, "input": ["text"], "maxGpus": 1, "expertsInRam": true, "pack": null, "guide": "index.md"},
+    {"id": "Qwen3-235B-A22B", "name": "Qwen3 235B A22B", "type": "moe", "maxContext": 40960, "input": ["text"], "maxGpus": 8, "expertsInRam": true, "pack": null, "guide": "index.md"},
+    {"id": "GPT-OSS-20B", "name": "GPT-OSS 20B", "type": "moe", "maxContext": 131072, "input": ["text"], "maxGpus": 1, "expertsInRam": true, "pack": null, "guide": "index.md"},
+    {"id": "GPT-OSS-120B", "name": "GPT-OSS 120B", "type": "moe", "maxContext": 131072, "input": ["text"], "maxGpus": 4, "expertsInRam": true, "pack": null, "guide": "index.md"},
+    {"id": "Mixtral-8x7B", "name": "Mixtral 8x7B", "type": "moe", "maxContext": 32768, "input": ["text"], "maxGpus": 2, "expertsInRam": true, "pack": null, "guide": "index.md"}
   ]
 }
