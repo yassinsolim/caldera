@@ -339,7 +339,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // On HIP at T == 1, the fused hc read quantizes mixed_ into xq_ in the same launch as the up mix,
     // eliminating the separate native_quantize_q8_1 launch inside shared_expert_multi.
 #if defined(BASALT_BACKEND_HIP)
-    const bool ffn_hc_q8 = dec_hc && read_q8 && !router_hc && !sh_fork && !g.dense() && n == 1;
+    const bool ffn_hc_q8 = dec_hc && read_q8 && !router_hc && !sh_fork && !g.dense();
 #else
     constexpr bool ffn_hc_q8 = false;
 #endif
