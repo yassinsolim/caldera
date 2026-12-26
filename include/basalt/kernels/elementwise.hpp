@@ -141,4 +141,8 @@ struct MappedSegs {
 };
 void copy_i32_segs_from_mapped(const MappedSegs& s, void* stream);
 
+/// `x[r][c] += bias[c]` for `r < rows, c < cols`. No-op when `bias == nullptr` or `rows <= 0`.
+void add_row_bias(float* x, const float* bias, int64_t rows, int64_t cols, void* stream);
+void add_row_bias_bf16(uint16_t* x, const float* bias, int64_t rows, int64_t cols, void* stream);
+
 }  // namespace basalt::kernels

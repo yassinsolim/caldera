@@ -57,9 +57,10 @@ struct Layer {
     Linear qkv, z, out;
     const uint16_t* w_ab = nullptr;     ///< bf16 [2 v_heads][n_embd]: the alpha rows, then the beta rows
     const float *dt = nullptr, *ssm_a = nullptr, *conv = nullptr, *gamma = nullptr;
-    // attention: q gives [query | gate] per head
+    // attention: q gives [query | gate] per head when Geometry::gated_attn is true, else [query]
     Linear q, k, v, o;
     const float *q_norm = nullptr, *k_norm = nullptr;
+    const float *q_bias = nullptr, *k_bias = nullptr, *v_bias = nullptr, *o_bias = nullptr;
     // FFN (for a routed-expert layer, Geometry::moe_experts > 0, the shared expert: n_ff wide)
     Linear gate, up, down;
     // routed experts: the router's rows then the shared expert's gate row (bf16 [moe_experts + 1][n_embd]), and the experts'
@@ -103,6 +104,8 @@ struct Geometry {
     int n_layers = 0, n_embd = 0, n_ff = 0, n_vocab = 0;
     int moe_experts = 0, moe_used = 0, moe_ff = 0;   ///< routed experts a layer holds, those a token uses, their width (0: dense FFN)
     int n_head = 0, n_kv = 0, head_dim = 0;
+    bool gated_attn = true;              ///< true: q projects [query | gate]; false: standard GQA [query]
+    int sliding_window = 0;              ///< 0: full causal attention; > 0: sliding window size
     kernels::RopeSpec rope;
     int gdn_state = 0, gdn_k_heads = 0, gdn_v_heads = 0, gdn_conv = 0;
     kernels::GdnGate gdn_gate = kernels::GdnGate::Silu;

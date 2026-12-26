@@ -63,7 +63,9 @@ std::string Geometry::check() const {
     if ((int) kinds.size() != n_layers || n_layers <= 0) return "the layer kinds do not cover the layers";
     if (n_embd % 256 || n_ff % 256) return "widths must be whole 256-value blocks";
     if (attn_layers() > 0) {
-        if (head_dim != 256) return "attention heads must be 256 wide";
+        if (head_dim != 256 && (head_dim != 128 || gdn_layers() > 0 || gated_attn))
+            return "attention heads must be 256 wide (or 128 for non-gated attention)";
+        if (sliding_window < 0) return "sliding window must be non-negative";
         if (n_kv <= 0 || n_head % n_kv || n_head / n_kv > kernels::kGqaMaxGroup) return "attention head grouping not supported";
         if (rope.rot <= 0 || rope.rot > head_dim || rope.rot % 2 || rope.rot / 2 > 64) return "rotary width not supported";
     }
@@ -146,7 +148,7 @@ void wgemm_need(const Geometry& g, int rows, size_t& partial, size_t& tickets) {
 size_t window_bytes(const Geometry& g, const BlockDrafter& bd, int64_t max_context, int rows) {
     const size_t W = (size_t) rows, H = (size_t) g.n_embd, AQ = (size_t) g.n_head * g.head_dim;
     size_t f = 4 * W * H + W * g.value_width() + W * (2 * AQ + 2 * (size_t) g.n_kv * g.head_dim + 3 * AQ) + 3 * W * g.n_ff;
-    if (g.attn_layers() > 0) f += kernels::gqa_decode_scratch_floats(max_context, rows, g.n_head);
+    if (g.attn_layers() > 0) f += kernels::gqa_decode_scratch_floats(max_context, rows, g.n_head, g.head_dim);
     f += W * (2 * (size_t) g.conv_channels() + 2 * (size_t) g.gdn_v_heads) + (sizeof(BatchTable) + 3) / 4;
     f += (std::max<size_t>(1, (size_t) g.attn_layers()) * W * sizeof(kernels::AttnSegKv) + 3) / 4;
     f += (size_t) g.gdn_layers() * W * (2 * (size_t) g.conv_channels() + 2 * (size_t) g.gdn_v_heads);   // the rows until their commit
@@ -158,7 +160,16 @@ size_t window_bytes(const Geometry& g, const BlockDrafter& bd, int64_t max_conte
     return f * 4 + 2 * act_slot(g, rows) + q8_slot(g, rows) + (wp + wt + 1) * 4 + W * 4 * 6 + 78 * 256;
 }
 
-size_t chunk_bytes(const Geometry& g, size_t T = kChunk) {
+size_t chunk_attn_split_floats(const Geometry& g, int64_t max_context, size_t T) {
+    const size_t f8_n = kernels::gqa_prompt_split_floats((int64_t) T, g.n_head, kAttnSplits);
+    if (!g.gated_attn || g.head_dim == 128 || g.sliding_window > 0) {
+        const size_t cells = max_context > 0 ? (size_t) max_context : std::max<size_t>(T, 4096);
+        return std::max(f8_n, kernels::gqa_decode_scratch_floats((int64_t) cells, (int) T, g.n_head, g.head_dim));
+    }
+    return f8_n;
+}
+
+size_t chunk_bytes(const Geometry& g, size_t T = kChunk, int64_t max_context = 0) {
     const size_t H = (size_t) g.n_embd, AQ = (size_t) g.n_head * g.head_dim, C = (size_t) g.conv_channels();
     const size_t VD = (size_t) g.value_width(), HV = (size_t) g.gdn_v_heads;
     const size_t widest = std::max<size_t>({H, (size_t) g.n_ff, VD, AQ});
@@ -167,7 +178,7 @@ size_t chunk_bytes(const Geometry& g, size_t T = kChunk) {
                         prefill::fp4_dense::act_bytes((int64_t) T, (int64_t) widest) + 2 * T * 4 + 5 * 256;
     const size_t gdn = g.gdn_layers() ? (T * C + 3 * T * VD + 4 * T * HV) * 4 + kernels::gdn_work_bytes(T, HV) : 0;
     const size_t attn = g.attn_layers() ? T * (2 * AQ + 2 * (size_t) g.n_kv * g.head_dim + 3 * AQ) * 4 +
-                                              kernels::gqa_prompt_split_floats((int64_t) T, g.n_head, kAttnSplits) * 4
+                                              chunk_attn_split_floats(g, max_context, T) * 4
                                         : 0;
     const size_t ffn = 3 * T * g.n_ff * 4;
     return keep + std::max({gdn, attn, ffn}) + T * 4 * 6 + 32 * 256;
@@ -351,7 +362,7 @@ int64_t resident_cells(int64_t max_context, int64_t kv_resident) {
 uint64_t shared_bytes(const Geometry& g, int64_t max_context, int sessions, int kv, int64_t kv_resident) {
     const uint64_t stage = g.attn_layers() > 0 ? (uint64_t) (max_context - resident_cells(max_context, kv_resident)) * cell_bytes(g, kv) : 0;
     const uint64_t kv8 = g.attn_layers() > 0 && kv == 2 ? (uint64_t) max_context * cell_bytes(g, 1) : 0;
-    return window_bytes(g, BlockDrafter{}, max_context, window_rows(sessions)) + chunk_bytes(g, kMinChunk) + stage + kv8 + (512ull << 20);
+    return window_bytes(g, BlockDrafter{}, max_context, window_rows(sessions)) + chunk_bytes(g, kMinChunk, max_context) + stage + kv8 + (512ull << 20);
 }
 
 uint64_t session_host_bytes(const Geometry& g, int64_t max_context, int kv, int64_t kv_resident) {
@@ -647,7 +658,7 @@ bool Model::ensure_chunk(std::string& err) {
     // than kChunkHeadroom for the decode windows' graphs. The layer and prompt splits size their hand-offs by kChunk.
     int rows = kChunk;
     for (;;) {
-        const bool fits = pre_arena.reserve(chunk_bytes(gg, (size_t) rows));
+        const bool fits = pre_arena.reserve(chunk_bytes(gg, (size_t) rows, o.max_context));
         const bool fixed = split || prompt_split || rows <= kMinChunk;
         size_t free_b = 0, total_b = 0;
         if (fits && (fixed || (basalt::core::gpu_mem_info(&free_b, &total_b) == cudaSuccess && free_b >= kChunkHeadroom))) break;
@@ -702,7 +713,7 @@ bool Model::ensure_chunk(std::string& err) {
         b.qo = pre_arena.take<float>(T * AQ);
         b.ao = pre_arena.take<float>(T * AQ);
         b.ag = pre_arena.take<float>(T * AQ);
-        b.attn_split = pre_arena.take<float>(kernels::gqa_prompt_split_floats((int64_t) T, gg.n_head, kAttnSplits));
+        b.attn_split = pre_arena.take<float>(chunk_attn_split_floats(gg, o.max_context, T));
         pre_arena.rewind(phase);
     }
     b.g = pre_arena.take<float>(T * gg.n_ff);
@@ -770,7 +781,7 @@ uint64_t pool_position_bytes(const Model& m) {
 uint64_t pool_room(const Model& m, uint64_t reserve) {
     size_t free_b = 0, total_b = 0;
     core::gpu_mem_info(&free_b, &total_b);
-    const uint64_t spare = reserve + (m.o.vision ? (3ull << 29) : (1ull << 30)) + (m.chunk_ready ? 0 : chunk_bytes(m.g));
+    const uint64_t spare = reserve + (m.o.vision ? (3ull << 29) : (1ull << 30)) + (m.chunk_ready ? 0 : chunk_bytes(m.g, kChunk, m.o.max_context));
     return free_b > spare ? free_b - spare : 0;
 }
 }  // namespace

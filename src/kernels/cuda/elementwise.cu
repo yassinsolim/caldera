@@ -453,4 +453,28 @@ void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, flo
     sync_if_needed(stream, "rms_norm_weighted");
 }
 
+__global__ void add_row_bias_kernel(float* __restrict__ x, const float* __restrict__ bias, int64_t n, int64_t cols) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) x[i] += bias[i % cols];
+}
+
+__global__ void add_row_bias_bf16_kernel(uint16_t* __restrict__ x, const float* __restrict__ bias, int64_t n, int64_t cols) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) x[i] = bf16_from_f32(f32_from_bf16(x[i]) + bias[i % cols]);
+}
+
+void add_row_bias(float* x, const float* bias, int64_t rows, int64_t cols, void* stream) {
+    if (!bias || rows <= 0 || cols <= 0) return;
+    const int64_t n = rows * cols;
+    add_row_bias_kernel<<<(unsigned) ((n + THREADS - 1) / THREADS), THREADS, 0, (cudaStream_t) stream>>>(x, bias, n, cols);
+    check_launch("add_row_bias");
+}
+
+void add_row_bias_bf16(uint16_t* x, const float* bias, int64_t rows, int64_t cols, void* stream) {
+    if (!bias || rows <= 0 || cols <= 0) return;
+    const int64_t n = rows * cols;
+    add_row_bias_bf16_kernel<<<(unsigned) ((n + THREADS - 1) / THREADS), THREADS, 0, (cudaStream_t) stream>>>(x, bias, n, cols);
+    check_launch("add_row_bias_bf16");
+}
+
 }  // namespace basalt::kernels

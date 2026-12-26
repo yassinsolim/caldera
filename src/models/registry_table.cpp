@@ -30,6 +30,11 @@ const ModelShape kShapes[] = {
     {"GLM-5.3-Flash", "glm5next", "glm5-next", 46, 4096, 288, "", "glm5-next"},
     {"Mistral-5-Nano", "mistral5", "mistral5", 72, 3072, 512, "", nullptr},
     {"Muse-Glimmer-1.5-30B", "museglimmer", "museglimmer", 52, 6656, 0, "", nullptr},
+    {"Llama-3.1-8B", "llama_qwen3", "llama", 32, 4096, 0, "", nullptr},
+    {"Qwen3-8B", "llama_qwen3", "qwen3", 36, 4096, 0, "", nullptr},
+    {"Qwen2.5-7B", "llama_qwen3", "qwen2", 28, 3584, 0, "", nullptr},
+    {"Phi-4-14B", "llama_qwen3", "phi3", 40, 5120, 0, "", nullptr},
+    {"Mistral-7B", "llama_qwen3", "mistral", 32, 4096, 0, "", nullptr},
 };
 // registry:end
 
