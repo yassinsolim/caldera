@@ -1,0 +1,36 @@
+{
+  "submitter": "erasmus74",
+  "date": "2026-12-26",
+  "commit": "3c4e6356e5",
+  "engine_version": "0.7.3",
+  "preset": "community-1",
+  "model": "Qwen4-35B-A3B",
+  "gpus": [
+    {
+      "name": "AMD Radeon RX 7900 XTX",
+      "vram_gib": 24,
+      "power_w": 303,
+      "pcie": "4.0 x16",
+      "h2d_gbps": 28.7
+    }
+  ],
+  "ram_gib": 62,
+  "cpu": "AMD Ryzen 9 7900X, 12 cores",
+  "ram_gbps": 74.0,
+  "os": "Linux",
+  "quant": "NVFP4",
+  "kv": "int8",
+  "prefill_16k_tps": 6702.6,
+  "prefill_64k_tps": 6852.2,
+  "decode_tps": 287.7,
+  "decode_conv_tps": 233.3,
+  "decode_struct_tps": 325.3,
+  "decode_prose_tps": 190.7,
+  "accept_conv_pct": 68.9,
+  "accept_struct_pct": 73.7,
+  "accept_prose_pct": 61.6,
+  "draft_len_conv": 2.5,
+  "draft_len_struct": 5.1,
+  "draft_len_prose": 1.7,
+  "engine_args": "--gpu 0 --max-context 66661 --kv int8"
+}
