@@ -1126,29 +1126,33 @@ void launch_ch(int ncols, const void* w0, float* y0, int n0, const void* w1, flo
         static int arch_major[64] = {};
         int dev = 0;
         (void) cudaGetDevice(&dev);
-        if (arch_major[dev] == 0) {
-            cudaDeviceProp prop{};
-            arch_major[dev] = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) ? prop.major : -1;
-        }
-        if (arch_major[dev] == 11) {
-            if (ncols <= 128) launch_mma_gfx11<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-            else launch_mma_gfx11<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-            return;
-        }
-        if (arch_major[dev] == 12) {
-            if (rows >= 4096 && by128) {
-                if (ncols <= 32) launch_mma<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-                else launch_mma<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-            } else if (ncols <= 128) {
-                launch_mma<CH, 32, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-            } else if (rows >= 2048 && by128) {
-                launch_mma<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
-            } else {
-                launch_mma<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+        if (dev >= 0 && dev < 64) {
+            if (arch_major[dev] == 0) {
+                cudaDeviceProp prop{};
+                arch_major[dev] = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) ? prop.major : -1;
             }
-            return;
+            if (arch_major[dev] == 11) {
+                if (ncols <= 128) launch_mma_gfx11<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+                else launch_mma_gfx11<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+                return;
+            }
+            if (arch_major[dev] == 12) {
+                if (rows >= 4096 && by128) {
+                    if (ncols <= 32) launch_mma<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+                    else launch_mma<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+                } else if (ncols <= 128) {
+                    launch_mma<CH, 32, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+                } else if (rows >= 2048 && by128) {
+                    launch_mma<CH, 64, 64, 2, 4, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+                } else {
+                    launch_mma<CH, 64, 32, 2, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
+                }
+                return;
+            }
         }
-#endif
+        // Non-WMMA HIP targets (e.g. gfx1030): fall through to launch_sk tiles below
+        // instead of launching CUDA ST=4 MMA kernels that exceed 64 KiB LDS.
+#else
         if (rows >= 4096 && by128) {
             if (ncols <= 32) launch_mma<CH, 128, 32, 4, 1, 4>(ncols, w0, y0, n0, w1, y1, n1, x, s);
             else launch_mma<CH, 128, 64, 4, 2, 2>(ncols, w0, y0, n0, w1, y1, n1, x, s);
@@ -1160,6 +1164,7 @@ void launch_ch(int ncols, const void* w0, float* y0, int n0, const void* w1, flo
             launch_mma<CH, 64, 32, 2, 2, 4>(ncols, w0, y0, n0, w1, y1, n1, x, s);
         }
         return;
+#endif
     }
     const int full = ncols / 8, rest = ncols % 8;
     if (full > 0) launch_sk<8, CH>(full, w0, y0, n0, w1, y1, n1, x, s);
