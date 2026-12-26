@@ -3,9 +3,9 @@
 #include "basalt/log.hpp"
 #include "basalt/kernels/fp8_gemm.hpp"
 #include "basalt/gpu/runtime.hpp"
+#include "basalt/kernels/bf16_bits.hpp"
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include "basalt/gpu/hip_mma.cuh"
-#include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/silu.cuh"
 
 #include <cmath>

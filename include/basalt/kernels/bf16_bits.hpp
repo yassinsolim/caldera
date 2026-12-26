@@ -35,7 +35,7 @@ namespace basalt::kernels {
 /// infinities included, rounds exactly as before.
 BF16_HD inline uint16_t bf16_from_f32(float f) {
     uint32_t i;
-    __builtin_memcpy(&i, &f, 4);
+    std::memcpy(&i, &f, 4);
     if ((i & 0x7FFFFFFFu) > 0x7F800000u) return (uint16_t) ((i >> 16) | 64u);
     i = (i + ((i >> 16) & 1u) + 0x7FFFu) & 0xFFFF0000u;
     return (uint16_t) (i >> 16);
@@ -45,7 +45,7 @@ BF16_HD inline uint16_t bf16_from_f32(float f) {
 BF16_HD inline float f32_from_bf16(uint16_t h) {
     const uint32_t i = (uint32_t) h << 16;
     float f;
-    __builtin_memcpy(&f, &i, 4);
+    std::memcpy(&f, &i, 4);
     return f;
 }
 
