@@ -91,6 +91,39 @@ int main(int argc, char** argv) {
 #else
     expect("glm5next", false);
 #endif
+#ifdef BASALT_MODEL_MISTRAL5
+    expect("mistral5", true);
+#else
+    expect("mistral5", false);
+#endif
+#ifdef BASALT_MODEL_MUSEGLIMMER
+    expect("museglimmer", true);
+#else
+    expect("museglimmer", false);
+#endif
+#ifdef BASALT_MODEL_LLAMA_QWEN3
+    expect("llama_qwen3", true);
+    for (const char* alias : {"llama", "qwen3", "qwen2", "phi3", "mistral"}) {
+        check(model::find_adapter(alias) != nullptr, "llama_qwen3 registers alias");
+        ++built;
+    }
+#else
+    expect("llama_qwen3", false);
+#endif
+#ifdef BASALT_MODEL_NEMOTRON_H
+    expect("nemotron_h", true);
+#else
+    expect("nemotron_h", false);
+#endif
+#ifdef BASALT_MODEL_QWEN3_MOE
+    expect("qwen3_moe", true);
+    for (const char* alias : {"qwen3moe", "gpt_oss", "gpt-oss", "mixtral"}) {
+        check(model::find_adapter(alias) != nullptr, "qwen3_moe registers alias");
+        ++built;
+    }
+#else
+    expect("qwen3_moe", false);
+#endif
     check(model::adapter_names().size() == built, "registering twice keeps one adapter per name");
     if (const model::ModelAdapter* ds = model::find_adapter("deepseek41")) {
         model::Started started;

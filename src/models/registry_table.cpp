@@ -35,6 +35,12 @@ const ModelShape kShapes[] = {
     {"Qwen2.5-7B", "llama_qwen3", "qwen2", 28, 3584, 0, "", nullptr},
     {"Phi-4-14B", "llama_qwen3", "phi3", 40, 5120, 0, "", nullptr},
     {"Mistral-7B", "llama_qwen3", "mistral", 32, 4096, 0, "", nullptr},
+    {"Nemotron-H", "nemotron_h", "nemotron_h", 52, 4096, 128, "", nullptr},
+    {"Qwen3-30B-A3B", "qwen3_moe", "qwen3_moe", 48, 2048, 128, "", "qwen3moe"},
+    {"Qwen3-235B-A22B", "qwen3_moe", "qwen3_moe", 94, 4096, 128, "", "qwen3moe"},
+    {"GPT-OSS-20B", "qwen3_moe", "gpt_oss", 24, 2880, 32, "", "gpt-oss"},
+    {"GPT-OSS-120B", "qwen3_moe", "gpt_oss", 36, 2880, 128, "", "gpt-oss"},
+    {"Mixtral-8x7B", "qwen3_moe", "mixtral", 32, 4096, 8, "", nullptr},
 };
 // registry:end
 

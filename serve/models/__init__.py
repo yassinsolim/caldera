@@ -139,6 +139,12 @@ def dialect_for(arch: str | None, template: str | None = None, protocol: str | N
     if arch in ("llama_qwen3", "llama", "qwen3", "qwen2", "phi3", "mistral"):
         from serve.models.llama_qwen3 import LlamaQwen3
         return LlamaQwen3()
+    if arch == "nemotron_h":
+        from serve.models.nemotron_h import NemotronH
+        return NemotronH()
+    if arch in ("qwen3_moe", "qwen3moe", "gpt_oss", "gpt-oss", "mixtral"):
+        from serve.models.qwen3_moe import Qwen3Moe
+        return Qwen3Moe()
     if arch in ("qwen4exp", "qwen35", "qwen35moe", None):
         from serve.models.qwen import Qwen
         from serve.models.qwen4 import QWEN4_PROTOCOL, Qwen4, is_qwen4_template

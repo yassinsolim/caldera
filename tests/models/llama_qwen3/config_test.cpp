@@ -6,7 +6,6 @@
 #include <cstring>
 #include <fstream>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -66,7 +65,7 @@ struct GgufBuilder {
     }
 
     std::string write_temp(const std::string& tag) const {
-        std::string path = "/tmp/llama_qwen3_cfg_" + tag + "_" + std::to_string(::getpid()) + ".gguf";
+        std::string path = "/tmp/llama_qwen3_cfg_" + tag + ".gguf";
         std::vector<uint8_t> buf;
         buf.push_back('G');
         buf.push_back('G');
