@@ -374,7 +374,7 @@ static __device__ __forceinline__ void lds_barrier_gfx11() {
 // Native RDNA3 (gfx11) FP16/BF16 WMMA v1 GEMM: Y[T, N] = beta * Y + X[T, K] * W[N, K]^T
 // Bypasses hipblasLt per-call descriptor/heuristic overhead and MT32x32x64 fallback on gfx1100.
 template <int BM, int BN, int WM, int WN, int BK = 32, bool IsBF16 = false>
-#if defined(__gfx1151__)
+#if defined(__gfx1151__) || defined(__gfx1100__)
 __global__ void __launch_bounds__((BM / (WM * 16)) * (BN / (WN * 16)) * 32, (BM == 128 && BN == 128 && BK == 64) ? 8 : ((BK == 64 && BM == 32 && BN <= 128) ? 6 : ((BK == 64 && BM == 16 && BN <= 128) ? 3 : ((BK == 64 && BM == 64 && BN == 64) ? 6 : ((BK == 64 && BM == 64 && BN == 128) ? 4 : 1)))))
 #else
 __global__ void __launch_bounds__((BM / (WM * 16)) * (BN / (WN * 16)) * 32, (BM == 128 && BN == 128 && BK == 64) ? 2 : ((BK == 64 && BM <= 32 && BN <= 128) ? 3 : ((BK == 64 && BM == 64 && BN == 64) ? 3 : ((BK == 64 && BM == 64 && BN == 128) ? 2 : 1))))
@@ -472,7 +472,7 @@ f16_wmma_gfx11_kernel(const uint16_t* __restrict__ X, const uint16_t* __restrict
         store_lds(pa, pb);
         if constexpr (NTH > 32) lds_barrier_gfx11();
         if (kt + BK < K) prefetch(kt + BK, pa, pb);
-#if defined(__gfx1151__)
+#if defined(__gfx1151__) || defined(__gfx1100__)
         __builtin_amdgcn_s_setprio(1);
 #endif
 #pragma unroll
@@ -525,7 +525,7 @@ f16_wmma_gfx11_kernel(const uint16_t* __restrict__ X, const uint16_t* __restrict
                 }
             }
         }
-#if defined(__gfx1151__)
+#if defined(__gfx1151__) || defined(__gfx1100__)
         __builtin_amdgcn_s_setprio(0);
 #endif
         if constexpr (NTH > 32) lds_barrier_gfx11();
@@ -625,7 +625,7 @@ struct F16GroupDevArgs {
 // Grouped FP16 WMMA kernel for RDNA3 (gfx11): executes up to 4 experts sharing (N, K) in one launch,
 // filling all 84 CUs without shrinking tile size or paying Split-K reduction overhead.
 template <int BM, int BN, int WM, int WN, int BK = 32>
-#if defined(__gfx1151__)
+#if defined(__gfx1151__) || defined(__gfx1100__)
 __global__ void __launch_bounds__((BM / (WM * 16)) * (BN / (WN * 16)) * 32, (BM == 128 && BN == 128 && BK == 64) ? 8 : ((BK == 64 && BM == 32 && BN <= 128) ? 6 : ((BK == 64 && BM == 16 && BN <= 128) ? 3 : ((BK == 64 && BM == 64 && BN == 64) ? 6 : ((BK == 64 && BM == 64 && BN == 128) ? 4 : 1)))))
 #else
 __global__ void __launch_bounds__((BM / (WM * 16)) * (BN / (WN * 16)) * 32, (BM == 128 && BN == 128 && BK == 64) ? 2 : ((BK == 64 && BM <= 32 && BN <= 128) ? 3 : ((BK == 64 && BM == 64 && BN == 64) ? 3 : ((BK == 64 && BM == 64 && BN == 128) ? 2 : 1))))
@@ -725,7 +725,7 @@ f16_wmma_gfx11_grouped_kernel(F16GroupDevArgs args, int N, int K) {
         store_lds(pa, pb);
         if constexpr (NTH > 32) lds_barrier_gfx11();
         if (kt + BK < K) prefetch(kt + BK, pa, pb);
-#if defined(__gfx1151__)
+#if defined(__gfx1151__) || defined(__gfx1100__)
         __builtin_amdgcn_s_setprio(1);
 #endif
 #pragma unroll
@@ -771,7 +771,7 @@ f16_wmma_gfx11_grouped_kernel(F16GroupDevArgs args, int N, int K) {
 #endif
             }
         }
-#if defined(__gfx1151__)
+#if defined(__gfx1151__) || defined(__gfx1100__)
         __builtin_amdgcn_s_setprio(0);
 #endif
         if constexpr (NTH > 32) lds_barrier_gfx11();

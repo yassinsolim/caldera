@@ -132,12 +132,10 @@ __global__ __launch_bounds__(512, 1) void rec_fused_hip_kernel(DecRecArgs a, int
         const int d = tid;  // 0..127
         cq = qh * kStateDim + d;
         ck = qk + qh * kStateDim + d;
-        float wq[4], wk[4];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            wq[j] = a.conv_w[cq * 4 + j];
-            wk[j] = a.conv_w[ck * 4 + j];
-        }
+        const float4 wq4 = *reinterpret_cast<const float4*>(&a.conv_w[cq * 4]);
+        const float4 wk4 = *reinterpret_cast<const float4*>(&a.conv_w[ck * 4]);
+        const float wq[4] = {wq4.x, wq4.y, wq4.z, wq4.w};
+        const float wk[4] = {wk4.x, wk4.y, wk4.z, wk4.w};
 #pragma unroll
         for (int j = 0; j < 3; ++j) {
             hq[j] = hist[cq * 3 + j];
@@ -169,9 +167,9 @@ __global__ __launch_bounds__(512, 1) void rec_fused_hip_kernel(DecRecArgs a, int
     } else if (rank == 1) {
         const int d = tid - kStateDim;  // 0..127
         const int cv = 2 * qk + head * kStateDim + d;
-        float wv[4], hv[3], xv[MAXT];
-#pragma unroll
-        for (int j = 0; j < 4; ++j) wv[j] = a.conv_w[cv * 4 + j];
+        const float4 wv4 = *reinterpret_cast<const float4*>(&a.conv_w[cv * 4]);
+        const float wv[4] = {wv4.x, wv4.y, wv4.z, wv4.w};
+        float hv[3], xv[MAXT];
 #pragma unroll
         for (int j = 0; j < 3; ++j) hv[j] = hist[cv * 3 + j];
 #pragma unroll
