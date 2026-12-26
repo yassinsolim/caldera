@@ -26,13 +26,18 @@
 #else
 #define F16_HD
 #endif
+#if defined(__clang__) || defined(__GNUC__)
+#define F16_MEMCPY __builtin_memcpy
+#else
+#define F16_MEMCPY std::memcpy
+#endif
 
 namespace basalt::kernels {
 
 /// Round-to-nearest-even f32 -> fp16, returned as raw bits.
 F16_HD inline uint16_t f16_from_f32(float f) {
     uint32_t x;
-    std::memcpy(&x, &f, 4);
+    F16_MEMCPY(&x, &f, 4);
     const uint32_t sign = (x >> 16) & 0x8000u;
     const uint32_t rawexp = (x >> 23) & 0xFFu;
     int exp = (int) rawexp - 127 + 15;
@@ -85,7 +90,7 @@ F16_HD inline float f32_from_f16(uint16_t h) {
         out = sign | ((ex - 15 + 127) << 23) | (man << 13);
     }
     float f;
-    std::memcpy(&f, &out, 4);
+    F16_MEMCPY(&f, &out, 4);
     return f;
 }
 
