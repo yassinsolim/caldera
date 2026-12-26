@@ -1128,6 +1128,7 @@ wmma_splitk_reduce_kernel(const float* __restrict__ part, float* __restrict__ Y,
     }
 }
 
+bool hip_is_gfx11(int dev);
 bool hip_is_gfx12(int dev);
 
 static int hip_cu_count(int dev) {
@@ -1137,7 +1138,7 @@ static int hip_cu_count(int dev) {
     if (v <= 0) {
         int cu = 0;
         if (cudaDeviceGetAttribute(&cu, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && cu > 0)
-            v = cu;
+            v = (hip_is_gfx11(dev) && cu <= 48) ? (cu * 2) : cu;
         else
             v = 84;
         cache[dev].store(v, std::memory_order_relaxed);
@@ -1195,12 +1196,9 @@ static void launch_wmma_gfx11(const uint16_t* X, const uint16_t* W, float* Y,
     } else if (T >= 128 && N >= 128 && (K % 64) == 0 && (((N + 127) / 128) * ((T + 127) / 128) >= min_ctas_128)) {
         const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ((T + 127) / 128));
         f16_wmma_gfx11_kernel<128, 128, 4, 2, 64, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
-    } else if (!is12 && T >= 64 && N >= 128 && (K % 64) == 0 && (((N + 127) / 128) * ((T + 63) / 64) < cu_count)) {
+    } else if (!is12 && T >= 64 && N >= 128 && (K % 64) == 0) {
         const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((T + 63) / 64));
         f16_wmma_gfx11_kernel<64, 64, 2, 2, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
-    } else if (!is12 && T >= 64 && N >= 128 && (K % 64) == 0) {
-        const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ((T + 63) / 64));
-        f16_wmma_gfx11_kernel<64, 128, 2, 4, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
     } else if (T <= 128) {
         const dim3 grid((unsigned) ((N + 31) / 32), (unsigned) ((T + 31) / 32));
         f16_wmma_gfx11_kernel<32, 32, 1, 1, 32, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
@@ -3427,25 +3425,16 @@ void Gemm::f16_grouped(const F16GroupItem* items, int n, int64_t N, int64_t K) {
                 if (can128 && hip_is_gfx11(dev)) {
                     const int cu = hip_cu_count(dev);
                     const int min_b0_128 = (cu >= 84) ? cu : (cu / 2);
-                    const int tq_cu = (cu == 84) ? 64 : (cu * 3) / 4;
                     const int gx128 = (int) ((N + 127) / 128);
-                    int ty128 = 0, ty64_0 = 0;
+                    int ty128 = 0;
                     for (int i = 0; i < n0; ++i) {
                         ty128 += (int) ((b0[i].T + 127) / 128);
-                        ty64_0 += (int) ((b0[i].T + 63) / 64);
                     }
                     if (gx128 * ty128 >= min_b0_128)
                         dispatch_bucket(b0, n0, 128, 128, 256, 0);
-                    else if (gx128 * ty64_0 >= tq_cu)
-                        dispatch_bucket(b0, n0, 64, 128, 128, 4);
                     else
                         dispatch_bucket(b0, n0, 64, 64, 128, 9);
-                    int ty64 = 0;
-                    for (int i = 0; i < n1; ++i) ty64 += (int) ((b1[i].T + 63) / 64);
-                    if (gx128 * ty64 >= cu)
-                        dispatch_bucket(b1, n1, 64, 128, 128, 4);
-                    else
-                        dispatch_bucket(b1, n1, 64, 64, 128, 9);
+                    dispatch_bucket(b1, n1, 64, 64, 128, 9);
                 } else {
                     dispatch_bucket(b0, n0, 128, 128, 256, 0);
                     dispatch_bucket(b1, n1, 32, 32, 128, 1);
@@ -3453,15 +3442,12 @@ void Gemm::f16_grouped(const F16GroupItem* items, int n, int64_t N, int64_t K) {
             }
             if (can128 && !is12 && hip_is_gfx11(dev)) {
                 const int cu = hip_cu_count(dev);
-                int ty32 = 0;
-                for (int i = 0; i < n2; ++i) ty32 += (int) ((b2[i].T + 31) / 32);
                 const int gx128 = (int) ((N + 127) / 128);
                 if (max2 <= 16) {
                     if (gx128 * n2 >= cu) dispatch_bucket(b2, n2, 16, 128, 128, 5);
                     else dispatch_bucket(b2, n2, 16, 64, 64, 6);
                 } else {
-                    if (gx128 * ty32 >= cu) dispatch_bucket(b2, n2, 32, 128, 128, 7);
-                    else dispatch_bucket(b2, n2, 32, 64, 128, 8);
+                    dispatch_bucket(b2, n2, 32, 64, 128, 8);
                 }
             } else if (max2 <= 16) {
                 dispatch_bucket(b2, n2, 16, 16, 32, 3);
