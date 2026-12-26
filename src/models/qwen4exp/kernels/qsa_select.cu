@@ -368,7 +368,7 @@ __global__ void BASALT_BF_LB block_scores_bf16_kernel(const float* __restrict__ 
     const int64_t first = (int64_t) blockIdx.x * BF_NB, stride = (int64_t) gridDim.x * BF_NB;
     if (first >= hi) return;
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    using v8bf16 = __bf16 __attribute__((ext_vector_type(8)));
+    using v8bf16 = short __attribute__((ext_vector_type(8)));
     using v8f32  = float  __attribute__((ext_vector_type(8)));
     const int l_r = lane & 15, l_h = lane >> 4;
     const int r_a = warp * 16 + l_r;
@@ -391,7 +391,7 @@ __global__ void BASALT_BF_LB block_scores_bf16_kernel(const float* __restrict__ 
     const int nbid0 = qout0 < nq ? steps[qout0 * kStepCount + kStepNBid] : 0;
     const int nbid1 = qout1 < nq ? steps[qout1 * kStepCount + kStepNBid] : 0;
 #elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(BASALT_HIP_GFX103)
-    using v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+    using v16bf16 = short __attribute__((ext_vector_type(16)));
     using v8f32   = float  __attribute__((ext_vector_type(8)));
     const int l_r = lane & 15, l_h = lane >> 4;
     const int r_a = warp * 16 + l_r;

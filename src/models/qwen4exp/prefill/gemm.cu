@@ -137,10 +137,10 @@ __global__ void __launch_bounds__(128) thin_kernel(const uint16_t* __restrict__ 
     using v8f32 = float __attribute__((ext_vector_type(8)));
 #if defined(__gfx1200__) || defined(__gfx1201__)
     using v8f16 = _Float16 __attribute__((ext_vector_type(8)));
-    using v8bf16 = __bf16 __attribute__((ext_vector_type(8)));
+    using v8bf16 = short __attribute__((ext_vector_type(8)));
 #else
     using v16f16 = _Float16 __attribute__((ext_vector_type(16)));
-    using v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+    using v16bf16 = short __attribute__((ext_vector_type(16)));
 #endif
     alignas(16) __shared__ uint16_t As[TH_BM][72];
     alignas(16) __shared__ uint16_t Bs[TH_BN][72];

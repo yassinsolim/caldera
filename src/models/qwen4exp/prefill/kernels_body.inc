@@ -171,7 +171,7 @@ __device__ void gr_up_mix_block(const uint16_t* __restrict__ lo16, const uint16_
                                 uint16_t* __restrict__ mixed_h, uint16_t* __restrict__ mixed16_lo, int64_t T, int bd,
                                 int64_t bm, uint16_t* smem) {
 #if defined(__gfx1200__) || defined(__gfx1201__)
-    using wmma_v8bf16 = __bf16 __attribute__((ext_vector_type(8)));
+    using wmma_v8bf16 = short __attribute__((ext_vector_type(8)));
     using wmma_v8f32  = float  __attribute__((ext_vector_type(8)));
     constexpr int SA_STRIDE = UM_BK + 8;   // 40 bf16 = 80B (16B aligned, avoids bank conflicts)
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
@@ -252,7 +252,7 @@ __device__ void gr_up_mix_block(const uint16_t* __restrict__ lo16, const uint16_
     }
     return;
 #elif defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(BASALT_HIP_GFX103)
-    using wmma_v16bf16 = __bf16 __attribute__((ext_vector_type(16)));
+    using wmma_v16bf16 = short __attribute__((ext_vector_type(16)));
     using wmma_v8f32   = float  __attribute__((ext_vector_type(8)));
     constexpr int SA_STRIDE = UM_BK + 8;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
