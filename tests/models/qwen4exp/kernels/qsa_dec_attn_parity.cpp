@@ -7,13 +7,9 @@
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+#include "basalt/kernels/f16_bits.hpp"
 #include "nvfp4_oracle.hpp"
 
-#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-#include <hip/hip_fp16.h>
-#else
-#include <cuda_fp16.h>
-#endif
 #include <basalt/gpu/runtime.hpp>
 
 #include <algorithm>
@@ -43,8 +39,8 @@ template <typename T> std::vector<T> down(const T* d, size_t n) {
     ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
     return h;
 }
-uint16_t f16(float x) { __half h = __float2half(x); uint16_t b; std::memcpy(&b, &h, 2); return b; }
-float f16_to_f32(uint16_t b) { __half h; std::memcpy(&h, &b, 2); return __half2float(h); }
+uint16_t f16(float x) { return k::f16_from_f32(x); }
+float f16_to_f32(uint16_t b) { return k::f32_from_f16(b); }
 
 struct Pools {
     int8_t *kq = nullptr, *vq = nullptr;
