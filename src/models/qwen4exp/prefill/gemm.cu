@@ -144,10 +144,20 @@ __global__ void __launch_bounds__(128) thin_kernel(const uint16_t* __restrict__ 
 #endif
     alignas(16) __shared__ uint16_t As[TH_BM][72];
     alignas(16) __shared__ uint16_t Bs[TH_BN][72];
-    v8f32 acc[2][2] = {
-        { {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0} },
-        { {0,0,0,0,0,0,0,0}, {0,0,0,0,0,0,0,0} }
-    };
+    v8f32 acc[2][2];
+#if !defined(BASALT_HIP_GFX103)
+    acc[0][0] = {0,0,0,0,0,0,0,0};
+    acc[0][1] = {0,0,0,0,0,0,0,0};
+    acc[1][0] = {0,0,0,0,0,0,0,0};
+    acc[1][1] = {0,0,0,0,0,0,0,0};
+#else
+    if constexpr (F16) {
+        acc[0][0] = {0,0,0,0,0,0,0,0};
+        acc[0][1] = {0,0,0,0,0,0,0,0};
+        acc[1][0] = {0,0,0,0,0,0,0,0};
+        acc[1][1] = {0,0,0,0,0,0,0,0};
+    }
+#endif
     auto prefetch = [&](int kt, uint4 (&pa)[4], uint4 (&pb)[4]) {
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
@@ -172,6 +182,67 @@ __global__ void __launch_bounds__(128) thin_kernel(const uint16_t* __restrict__ 
             *reinterpret_cast<uint4*>(&Bs[row][ch * 8]) = pb[i];
         }
     };
+#if defined(BASALT_HIP_GFX103)
+    if constexpr (!F16) {
+        float acc_g10[8][4] = {};
+        const int tm_g10 = lane >> 3;   // 0..3 (8 rows each -> 32 rows)
+        const int tn_g10 = lane & 7;    // 0..7 (4 cols each -> 32 cols)
+        const bool active_m_g10 = (t0 + wm * 32 + tm_g10 * 8) < T;
+        uint4 pa[4], pb[4];
+        if (KT > 0) prefetch(0, pa, pb);
+#pragma unroll 1
+        for (int kt = 0; kt < KT; ++kt) {
+            store_lds(pa, pb);
+            __syncthreads();
+            if (kt + 1 < KT) prefetch(kt + 1, pa, pb);
+            if (active_m_g10) {
+#pragma unroll 4
+                for (int ks = 0; ks < TH_BK; ks += 2) {
+                    float af[8][2], bf[4][2];
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+                        const uint32_t w = *reinterpret_cast<const uint32_t*>(&As[wm * 32 + tm_g10 * 8 + i][ks]);
+                        af[i][0] = __uint_as_float(w << 16);
+                        af[i][1] = __uint_as_float(w & 0xffff0000u);
+                    }
+#pragma unroll
+                    for (int j = 0; j < 4; ++j) {
+                        const uint32_t w = *reinterpret_cast<const uint32_t*>(&Bs[wn * 32 + tn_g10 * 4 + j][ks]);
+                        bf[j][0] = __uint_as_float(w << 16);
+                        bf[j][1] = __uint_as_float(w & 0xffff0000u);
+                    }
+#pragma unroll
+                    for (int i = 0; i < 8; ++i) {
+#pragma unroll
+                        for (int j = 0; j < 4; ++j) {
+                            float c = acc_g10[i][j];
+                            c = fmaf(af[i][0], bf[j][0], c);
+                            c = fmaf(af[i][1], bf[j][1], c);
+                            acc_g10[i][j] = c;
+                        }
+                    }
+                }
+            }
+            __syncthreads();
+        }
+        if (active_m_g10) {
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const int64_t t = t0 + wm * 32 + tm_g10 * 8 + i;
+                if (t >= T) break;
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const int n = n0 + wn * 32 + tn_g10 * 4 + j;
+                    if (n < N) {
+                        float* y = Y + t * ldy + n;
+                        *y = beta != 0.0f ? *y + acc_g10[i][j] : acc_g10[i][j];
+                    }
+                }
+            }
+        }
+        return;
+    }
+#endif
     const int l_row = lane & 15;
 #if defined(__gfx1200__) || defined(__gfx1201__)
     const int l_hk = (lane >> 4) * 8;
