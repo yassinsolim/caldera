@@ -20,6 +20,9 @@ from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
 from serve.api.anthropic import anthropic_collect, anthropic_error, anthropic_events
+from serve.api.audio import collect_speech, iter_speech_sse, iter_speech_stream, parse_speech_request
+from serve.api.embeddings import compute_embeddings, parse_embeddings_request
+from serve.api.images import handle_images_generation
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, ServerStarting)
@@ -50,6 +53,7 @@ HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool na
 # editor or an HTTP tool) rather than a path that does not exist, so it is told the method, not "not found" (#1220).
 POST_ONLY_PATHS = frozenset({
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
+    "/v1/audio/speech", "/v1/embeddings", "/v1/images/generations",
     "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount",
 })
 # The tokenizer, template and raw-text routes outside /v1: a request to one may name no model
@@ -62,8 +66,8 @@ RAW_PATHS = frozenset({
 # (/v1/chat/completions, /v1/completions, /v1/responses, /v1/messages, /v1/models); their unserved subpaths, like
 # stored chat completions, stay unknown URLs.
 NOT_IMPLEMENTED_FAMILIES = (
-    "/v1/assistants", "/v1/audio", "/v1/batches", "/v1/chatkit", "/v1/containers", "/v1/conversations",
-    "/v1/embeddings", "/v1/evals", "/v1/files", "/v1/fine-tunes", "/v1/fine_tuning", "/v1/images",
+    "/v1/assistants", "/v1/batches", "/v1/chatkit", "/v1/containers", "/v1/conversations",
+    "/v1/evals", "/v1/files", "/v1/fine-tunes", "/v1/fine_tuning",
     "/v1/moderations", "/v1/organization", "/v1/realtime", "/v1/skills", "/v1/threads", "/v1/uploads",
     "/v1/vector_stores", "/v1/videos", "/v1/webhooks",
 )
@@ -930,6 +934,12 @@ def make_handler(target: Service | Router):
                         self._openai(req)
                     elif path == "/v1/completions":
                         self._completions(req)
+                    elif path == "/v1/audio/speech":
+                        self._audio_speech(req)
+                    elif path == "/v1/embeddings":
+                        self._embeddings(req)
+                    elif path == "/v1/images/generations":
+                        self._json(200, handle_images_generation(self.svc, req))
                     elif path == "/api/v1/generate" or path == "/api/extra/generate/stream":
                         self._kobold_generate(req)
                     elif path == "/api/extra/tokencount":
@@ -1174,6 +1184,59 @@ def make_handler(target: Service | Router):
                                        "message": f"{family} is not implemented: this server serves "
                                                   "/v1/chat/completions, /v1/completions, /v1/responses "
                                                   "and /v1/messages"}})
+
+        def _audio_speech(self, req: dict) -> None:
+            parsed = parse_speech_request(req)
+            self._take_turn(bool(parsed["stream"]))
+            self.svc.load()
+            cancel = self._client_cancel()
+            if parsed["stream"] and parsed["stream_format"] == "sse":
+                self._sse()
+                try:
+                    for ev in iter_speech_sse(self.svc, parsed, cancel):
+                        self.wfile.write(b"data: " + _wire(ev) + b"\n\n")
+                        self.wfile.flush()
+                    self.wfile.write(b"data: [DONE]\n\n")
+                except OSError:
+                    cancel.set()
+                return
+            if parsed["stream"]:
+                chunked = getattr(self, "request_version", "HTTP/1.0") >= "HTTP/1.1"
+                if chunked:
+                    self.protocol_version = "HTTP/1.1"
+                    self.close_connection = True
+                self.send_response(200)
+                self.send_header("Content-Type", parsed["content_type"])
+                self.send_header("Cache-Control", "no-cache")
+                if chunked:
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("Connection", "close")
+                self._cors()
+                self.end_headers()
+                if chunked:
+                    self._sse_raw_wfile = self.wfile
+                    self.wfile = _ChunkedWriter(self._sse_raw_wfile)
+                try:
+                    for chunk in iter_speech_stream(self.svc, parsed, cancel):
+                        if chunk:
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                except OSError:
+                    cancel.set()
+                return
+            body = collect_speech(self.svc, parsed, cancel)
+            self.send_response(200)
+            self.send_header("Content-Type", parsed["content_type"])
+            self.send_header("Content-Length", str(len(body)))
+            self._cors()
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _embeddings(self, req: dict) -> None:
+            parsed = parse_embeddings_request(req)
+            self._take_turn(False)
+            self.svc.load()
+            self._json(200, compute_embeddings(self.svc, parsed))
 
         def _openai(self, req):
             messages, tools, kw = openai_to_messages(req)

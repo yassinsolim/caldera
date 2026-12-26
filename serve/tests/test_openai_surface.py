@@ -124,20 +124,16 @@ class Surface(unittest.TestCase):
     # --- the families this server has no route of
     def test_every_family_it_does_not_serve_is_a_five_oh_one(self):
         for family, path in (("/v1/assistants", "/v1/assistants"),
-                             ("/v1/audio", "/v1/audio/speech"),
-                             ("/v1/audio", "/v1/audio/transcriptions"),
                              ("/v1/batches", "/v1/batches/batch_1"),
                              ("/v1/batches", "/v1/batches/batch_1/cancel"),
                              ("/v1/chatkit", "/v1/chatkit/sessions"),
                              ("/v1/containers", "/v1/containers"),
                              ("/v1/conversations", "/v1/conversations"),
-                             ("/v1/embeddings", "/v1/embeddings"),
                              ("/v1/evals", "/v1/evals/eval_1"),
                              ("/v1/files", "/v1/files"),
                              ("/v1/files", "/v1/files/file-1/content"),
                              ("/v1/fine_tuning", "/v1/fine_tuning/jobs"),
                              ("/v1/fine-tunes", "/v1/fine-tunes"),
-                             ("/v1/images", "/v1/images/generations"),
                              ("/v1/moderations", "/v1/moderations"),
                              ("/v1/organization", "/v1/organization/users"),
                              ("/v1/realtime", "/v1/realtime/sessions"),
@@ -155,15 +151,16 @@ class Surface(unittest.TestCase):
                 self.assertIn(f"{family} is not implemented", error["message"])
 
     def test_a_get_on_an_unserved_family_is_a_five_oh_one_too(self):
-        for path in ("/v1/files", "/v1/files/file-1/content", "/v1/audio/voices", "/v1/vector_stores/vs_1/files"):
+        for path in ("/v1/files", "/v1/files/file-1/content", "/v1/vector_stores/vs_1/files"):
             with self.subTest(path=path):
                 status, body = self.get(path)
                 self.assertEqual(status, 501, body)
                 self.assertEqual(body["error"]["code"], "unsupported_endpoint")
 
     def test_a_url_in_no_openai_family_stays_an_unknown_url(self):
-        # the last two are a subpath of a family this server does serve, and a name that only looks like one
-        for path in ("/v1/filestore", "/v1/fil", "/v1/no-such-route", "/v1/chat/completions/cs_1"):
+        # the last ones are subpaths of families this server partly serves, and names that only look like one
+        for path in ("/v1/filestore", "/v1/fil", "/v1/no-such-route", "/v1/chat/completions/cs_1",
+                     "/v1/audio/transcriptions"):
             with self.subTest(path=path):
                 status, raw = self.post(path, {"model": "basalt"})
                 self.assertEqual(status, 404, raw)
