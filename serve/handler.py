@@ -1,7 +1,9 @@
 """The HTTP server and its request handler: routes, authentication, CORS and streaming."""
 from __future__ import annotations
 
+import base64
 import json
+import math
 import os
 import re
 import selectors
@@ -12,6 +14,8 @@ import time
 import uuid
 from contextlib import closing
 from dataclasses import replace
+from email.parser import BytesParser
+from email.policy import default as _email_default_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -53,7 +57,7 @@ HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool na
 # editor or an HTTP tool) rather than a path that does not exist, so it is told the method, not "not found" (#1220).
 POST_ONLY_PATHS = frozenset({
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
-    "/v1/audio/speech", "/v1/embeddings", "/v1/images/generations",
+    "/v1/audio/speech", "/v1/audio/transcriptions", "/v1/embeddings", "/v1/images/generations",
     "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount",
 })
 # The tokenizer, template and raw-text routes outside /v1: a request to one may name no model
@@ -134,6 +138,99 @@ def _wire(obj) -> bytes:
 
 def _size_text(n: int) -> str:
     return f"{n >> 20} MiB" if n >= 1 << 20 else f"{n >> 10} KiB"
+
+TRANSCRIPTION_FORMATS = frozenset({"json", "text", "verbose_json"})
+
+
+def _parse_transcriptions_request(content_type: str, raw_body: bytes) -> dict:
+    """Parse multipart/form-data or JSON base64 input for /v1/audio/transcriptions."""
+    ct_base = content_type.split(";", 1)[0].strip().lower()
+    fields: dict[str, str] = {}
+    audio_bytes: bytes | None = None
+    filename = "audio.wav"
+
+    if ct_base == "multipart/form-data":
+        if not raw_body:
+            raise ValueError("file: missing multipart audio payload")
+        header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1", "replace")
+        msg = BytesParser(policy=_email_default_policy).parsebytes(header_bytes + raw_body)
+        if not msg.is_multipart():
+            raise ValueError("invalid multipart/form-data body")
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if not name:
+                continue
+            payload = part.get_payload(decode=True) or b""
+            if name == "file":
+                audio_bytes = payload
+                part_fn = part.get_filename()
+                if part_fn:
+                    filename = part_fn
+            else:
+                fields[name] = payload.decode("utf-8", "replace")
+    else:
+        obj = json.loads(raw_body or b"{}")
+        if not isinstance(obj, dict):
+            raise ValueError("send a JSON object")
+        for key in ("model", "language", "prompt", "response_format"):
+            if obj.get(key) is not None:
+                if not isinstance(obj[key], str):
+                    raise ValueError(f"{key}: expected a string")
+                fields[key] = obj[key]
+        if "temperature" in obj and obj["temperature"] is not None:
+            fields["temperature"] = obj["temperature"]
+        if isinstance(obj.get("filename"), str) and obj["filename"].strip():
+            filename = obj["filename"].strip()
+        raw_b64 = obj.get("file") if obj.get("file") is not None else obj.get("audio")
+        if raw_b64 is not None:
+            if not isinstance(raw_b64, str) or not raw_b64.strip():
+                raise ValueError("file: expected a non-empty base64 string")
+            b64_data = raw_b64.strip()
+            if b64_data.startswith("data:") and "," in b64_data:
+                b64_data = b64_data.split(",", 1)[1]
+            try:
+                audio_bytes = base64.b64decode(b64_data, validate=True)
+            except Exception as exc:
+                raise ValueError(f"file: invalid base64 audio data: {exc}") from exc
+
+    if not audio_bytes:
+        raise ValueError("file: expected non-empty audio bytes")
+
+    response_format = str(fields.get("response_format", "json")).strip().lower()
+    if response_format not in TRANSCRIPTION_FORMATS:
+        raise ValueError(
+            f"response_format: unsupported format {response_format!r}; expected one of {sorted(TRANSCRIPTION_FORMATS)}"
+        )
+
+    temp_raw = fields.get("temperature", 0.0)
+    if isinstance(temp_raw, bool):
+        raise ValueError("temperature: expected a number")
+    try:
+        temperature = float(temp_raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("temperature: expected a finite number") from exc
+    if not math.isfinite(temperature) or temperature < 0.0 or temperature > 1.0:
+        raise ValueError("temperature: expected a value between 0.0 and 1.0")
+
+    language = fields.get("language")
+    if language is not None:
+        language = language.strip() or None
+    prompt = fields.get("prompt")
+    if prompt is not None:
+        prompt = prompt.strip() or None
+    model = fields.get("model")
+    if model is not None:
+        model = model.strip() or None
+
+    return {
+        "model": model,
+        "audio_bytes": audio_bytes,
+        "filename": filename,
+        "language": language,
+        "prompt": prompt,
+        "response_format": response_format,
+        "temperature": temperature,
+    }
 
 
 def _checked_max_tokens(req: dict, *keys: str) -> int:
@@ -791,9 +888,12 @@ def make_handler(target: Service | Router):
                 return
             try:
                 body_limit = CONTROL_BODY_MAX if own_what is not None else None
-                req = json.loads(self._body(body_limit) or b"{}")
-                if not isinstance(req, dict):
-                    raise ValueError("send a JSON object")
+                if path == "/v1/audio/transcriptions":
+                    req = _parse_transcriptions_request(self.headers.get("Content-Type") or "", self._body(body_limit))
+                else:
+                    req = json.loads(self._body(body_limit) or b"{}")
+                    if not isinstance(req, dict):
+                        raise ValueError("send a JSON object")
                 if path in ("/sleep", "/wake"):
                     if req:
                         raise ValueError("send an empty JSON object")
@@ -936,6 +1036,8 @@ def make_handler(target: Service | Router):
                         self._completions(req)
                     elif path == "/v1/audio/speech":
                         self._audio_speech(req)
+                    elif path == "/v1/audio/transcriptions":
+                        self._audio_transcriptions(req)
                     elif path == "/v1/embeddings":
                         self._embeddings(req)
                     elif path == "/v1/images/generations":
@@ -1231,6 +1333,51 @@ def make_handler(target: Service | Router):
             self._cors()
             self.end_headers()
             self.wfile.write(body)
+
+        def _audio_transcriptions(self, req: dict) -> None:
+            transcribe_fn = getattr(self.svc, "transcribe_audio", None) or getattr(
+                getattr(self.svc, "engine", None), "transcribe_audio", None
+            )
+            if not callable(transcribe_fn):
+                self._json(501, {"error": {
+                    "type": "unsupported",
+                    "code": "unsupported_endpoint",
+                    "message": "loaded model does not support audio transcription",
+                }})
+                return
+
+            self._take_turn(False)
+            self.svc.load()
+            result = transcribe_fn(
+                req["audio_bytes"],
+                filename=req["filename"],
+                language=req["language"],
+                prompt=req["prompt"],
+                response_format=req["response_format"],
+                temperature=req["temperature"],
+            )
+            text = result.get("text", "") if isinstance(result, dict) else str(result)
+            fmt = req["response_format"]
+            if fmt == "text":
+                body = text.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if fmt == "verbose_json":
+                payload = {
+                    "task": "transcribe",
+                    "language": (result.get("language") if isinstance(result, dict) else None) or req["language"] or "en",
+                    "duration": float(result.get("duration", 0.0)) if isinstance(result, dict) else 0.0,
+                    "text": text,
+                    "segments": list(result.get("segments", [])) if isinstance(result, dict) else [],
+                }
+                self._json(200, payload)
+                return
+            self._json(200, {"text": text})
 
         def _embeddings(self, req: dict) -> None:
             parsed = parse_embeddings_request(req)

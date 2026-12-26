@@ -1,6 +1,7 @@
 """The OpenAI surface's own shapes: `n`, `stream_options.include_usage`, the model retrieve and refused routes."""
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import sys
@@ -30,8 +31,8 @@ class FinishReason(unittest.TestCase):
 class Surface(unittest.TestCase):
     def setUp(self):
         tok = ByteTokenizer()
-        self.httpd = serve(Service(MockEngine(tok, "Thinking.</think>answer of basalt", max_context=4096), tok, TEMPLATE),
-                           port=0)
+        self.svc = Service(MockEngine(tok, "Thinking.</think>answer of basalt", max_context=4096), tok, TEMPLATE)
+        self.httpd = serve(self.svc, port=0)
         self.port = self.httpd.server_address[1]
 
     def tearDown(self):
@@ -160,7 +161,7 @@ class Surface(unittest.TestCase):
     def test_a_url_in_no_openai_family_stays_an_unknown_url(self):
         # the last ones are subpaths of families this server partly serves, and names that only look like one
         for path in ("/v1/filestore", "/v1/fil", "/v1/no-such-route", "/v1/chat/completions/cs_1",
-                     "/v1/audio/transcriptions"):
+                     "/v1/audio/translations"):
             with self.subTest(path=path):
                 status, raw = self.post(path, {"model": "basalt"})
                 self.assertEqual(status, 404, raw)
@@ -171,6 +172,103 @@ class Surface(unittest.TestCase):
         self.assertEqual(status, 404, raw)
         error = json.loads(raw)["error"]
         self.assertEqual((error["code"], error["type"]), ("unknown_url", "invalid_request_error"))
+
+    # --- /v1/audio/transcriptions
+    def _post_multipart(self, path, fields, filename="clip.wav", file_bytes=b"RIFF\x24\x00\x00\x00WAVEfmt "):
+        boundary = "----BasaltTestBoundary7d9a"
+        parts = []
+        for k, v in fields.items():
+            parts.append((
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f"{v}\r\n"
+            ).encode("utf-8"))
+        if file_bytes is not None:
+            parts.append((
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                f"Content-Type: audio/wav\r\n\r\n"
+            ).encode("utf-8") + file_bytes + b"\r\n")
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        try:
+            c.request(
+                "POST",
+                path,
+                body=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            r = c.getresponse()
+            return r.status, r.getheader("Content-Type"), r.read().decode("utf-8")
+        finally:
+            c.close()
+
+    def test_audio_transcriptions_returns_501_when_no_asr_model_loaded(self):
+        status, _ct, raw = self._post_multipart("/v1/audio/transcriptions", {"model": "basalt"})
+        self.assertEqual(status, 501, raw)
+        err = json.loads(raw)["error"]
+        self.assertEqual(err["code"], "unsupported_endpoint")
+
+    def test_audio_transcriptions_rejects_bad_inputs_with_400(self):
+        status, raw = self.post("/v1/audio/transcriptions", {"model": "basalt"})
+        self.assertEqual(status, 400, raw)
+
+        b64 = base64.b64encode(b"RIFFdata").decode("ascii")
+        status, raw = self.post(
+            "/v1/audio/transcriptions",
+            {"model": "basalt", "audio": b64, "response_format": "srt"},
+        )
+        self.assertEqual(status, 400, raw)
+        self.assertIn("response_format", json.loads(raw)["error"]["message"])
+
+    def test_audio_transcriptions_multipart_and_json_formats(self):
+        calls = []
+
+        def fake_transcribe(audio_bytes, *, filename, language, prompt, response_format, temperature):
+            calls.append((audio_bytes, filename, language, prompt, response_format, temperature))
+            return {
+                "text": "hello basalt",
+                "language": language or "en",
+                "duration": 1.25,
+                "segments": [{"id": 0, "start": 0.0, "end": 1.25, "text": "hello basalt"}],
+            }
+
+        self.svc.transcribe_audio = fake_transcribe
+        try:
+            status, ct, raw = self._post_multipart(
+                "/v1/audio/transcriptions",
+                {"model": "basalt", "language": "en", "response_format": "json"},
+                filename="sample.wav",
+                file_bytes=b"WAVBYTES",
+            )
+            self.assertEqual(status, 200, raw)
+            self.assertIn("application/json", ct)
+            self.assertEqual(json.loads(raw), {"text": "hello basalt"})
+
+            status, ct, raw = self._post_multipart(
+                "/v1/audio/transcriptions",
+                {"model": "basalt", "response_format": "text"},
+                file_bytes=b"WAVBYTES",
+            )
+            self.assertEqual(status, 200, raw)
+            self.assertIn("text/plain", ct)
+            self.assertEqual(raw, "hello basalt")
+
+            b64 = base64.b64encode(b"WAVBYTES2").decode("ascii")
+            status, raw = self.post(
+                "/v1/audio/transcriptions",
+                {"model": "basalt", "audio": b64, "language": "fr", "response_format": "verbose_json"},
+            )
+            self.assertEqual(status, 200, raw)
+            body = json.loads(raw)
+            self.assertEqual(body["task"], "transcribe")
+            self.assertEqual(body["language"], "fr")
+            self.assertEqual(body["text"], "hello basalt")
+            self.assertEqual(len(body["segments"]), 1)
+            self.assertEqual(calls[-1][0], b"WAVBYTES2")
+        finally:
+            delattr(self.svc, "transcribe_audio")
 
 
 if __name__ == "__main__":
