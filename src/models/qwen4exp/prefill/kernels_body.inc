@@ -1949,10 +1949,24 @@ void gather_rows16_fp8(const uint16_t* x16, const int32_t* src, uint8_t* dst_q, 
     (void) x16; (void) src; (void) dst_q; (void) dst_s; (void) n; (void) width; (void) stream;
 #endif
 }
+#if defined(__HIPCC__)
+static bool is_gfx11_or_gfx12_host() {
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
+    static int cached[64] = {};
+    int v = cached[dev];
+    if (v != 0) return v > 0;
+    hipDeviceProp_t prop{};
+    bool ok = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
+              (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0 || std::strncmp(prop.gcnArchName, "gfx12", 5) == 0);
+    cached[dev] = ok ? 1 : -1;
+    return ok;
+}
+#endif
 void moe_combine(const float* Dm, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
                  int64_t T, int64_t k, void* stream) {
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12)
-    const int64_t elems = ((N & 3) == 0) ? T * (N / 4) : T * N;
+#if defined(__HIPCC__)
+    const int64_t elems = (is_gfx11_or_gfx12_host() && (N & 3) == 0) ? T * (N / 4) : T * N;
 #else
     const int64_t elems = T * N;
 #endif
@@ -1965,8 +1979,8 @@ void moe_combine(const float* Dm, const int32_t* slot, const float* w, const uin
 }
 void moe_combine16(const uint16_t* Dm, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
                    int64_t T, int64_t k, void* stream) {
-#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12)
-    const int64_t elems = ((N & 3) == 0) ? T * (N / 4) : T * N;
+#if defined(__HIPCC__)
+    const int64_t elems = (is_gfx11_or_gfx12_host() && (N & 3) == 0) ? T * (N / 4) : T * N;
 #else
     const int64_t elems = T * N;
 #endif

@@ -356,7 +356,7 @@ __global__ void __launch_bounds__(NT) i8p_screen_kernel(const uint8_t* __restric
 // One resident wave of each kernel: the screen's for eight columns at every column count (its blocks, so its
 // thresholds, do not depend on the window's width), the exact pass's for its own column count.
 template <int NC>
-void grids(int& screen, int& rows, bool& is_gfx12) {
+void grids(int& screen, int& rows, int& arch_flag) {
     static std::atomic<bool> set[64];
     static int g[64][3];
     const int dev = opt_in_device("i8p head");
@@ -372,8 +372,10 @@ void grids(int& screen, int& rows, bool& is_gfx12) {
             int g12 = 0;
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
             hipDeviceProp_t prop{};
-            if (hipGetDeviceProperties(&prop, dev) == hipSuccess && std::strncmp(prop.gcnArchName, "gfx12", 5) == 0)
-                g12 = 1;
+            if (hipGetDeviceProperties(&prop, dev) == hipSuccess) {
+                if (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0) g12 = 1;
+                else if (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0) g12 = 2;
+            }
 #endif
             g[dev][2] = g12;
             set[dev].store(true, std::memory_order_release);
@@ -381,7 +383,7 @@ void grids(int& screen, int& rows, bool& is_gfx12) {
     }
     screen = g[dev][0];
     rows = g[dev][1];
-    is_gfx12 = g[dev][2] != 0;
+    arch_flag = g[dev][2];
 }
 
 void check(const char* what) {
@@ -409,13 +411,9 @@ template <int NC>
 void launch(const uint8_t* w, const float* sw, Act x, float* y, int n_rows, int ld, const int32_t* ids, const int* k,
             VScratch* vs, cudaStream_t s) {
     int screen = 0, grid = 0;
-    bool is_gfx12 = false;
-    grids<NC>(screen, grid, is_gfx12);
-#if defined(BASALT_HIP_GFX11)
-    if (NC >= 6 && k != nullptr) {
-#else
-    if (is_gfx12 && k != nullptr) {
-#endif
+    int arch_flag = 0;
+    grids<NC>(screen, grid, arch_flag);
+    if ((arch_flag == 1 || (arch_flag == 2 && NC >= 6)) && k != nullptr) {
         // 4-bit bitplane screening on 2048-dim heads prunes too few rows on gfx12 to amortize the
         // extra 50% weight-bandwidth pass; run the streaming nontemporal exact pass directly.
         launch_pdl(i8p_rows_kernel<NC>, dim3((unsigned) grid), dim3(NT), 0, s, w, sw, x.codes, x.scales, y, n_rows, ld, ids,

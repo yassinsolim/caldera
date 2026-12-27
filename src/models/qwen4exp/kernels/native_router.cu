@@ -1012,14 +1012,14 @@ __global__ void hip_router_bf16_pair_plan_multi_kernel(const float* __restrict__
 }
 
 #if defined(BASALT_BACKEND_HIP)
-static inline bool router_is_gfx11() {
+static inline bool router_is_gfx11_or_12() {
     static int cached[16] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
     int dev = 0;
     if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 16) return false;
     int v = cached[dev];
     if (v >= 0) return v != 0;
     hipDeviceProp_t prop{};
-    v = (hipGetDeviceProperties(&prop, dev) == hipSuccess && std::strncmp(prop.gcnArchName, "gfx11", 5) == 0) ? 1 : 0;
+    v = (hipGetDeviceProperties(&prop, dev) == hipSuccess && (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0 || std::strncmp(prop.gcnArchName, "gfx12", 5) == 0)) ? 1 : 0;
     cached[dev] = v;
     return v != 0;
 }
@@ -1234,7 +1234,7 @@ void launch_hip_router_pair_plan_multi(const float* x, const uint16_t* w0, float
     const dim3 grid((unsigned) ((n0 + 1 + 3) / 4), (unsigned) n_tok);
     const dim3 block(256);
 #if defined(BASALT_BACKEND_HIP)
-    if (router_is_gfx11() && n_in == 2048 && n_tok >= 2) {
+    if (router_is_gfx11_or_12() && n_in == 2048 && n_tok >= 2) {
         const dim3 rows((unsigned) ((n0 + 1 + 3) / 4), n_tok > 4 ? 2u : 1u);
         switch (n_tok) {
             case 2: hip_router_bf16_pair_plan_multi_gfx11_kernel<REG, KT, NORM, 2><<<rows, block, 0, cs>>>(x, w0, y0, n0, w1, y1, ids, weights, plan); return;

@@ -3,6 +3,7 @@
 #include "basalt/kernels/pdl.hpp"
 
 #include "basalt/gpu/runtime.hpp"
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -446,6 +447,23 @@ int sm_count() {
     return sms[dev];
 }
 
+bool is_gfx11() {
+#if defined(BASALT_BACKEND_HIP)
+    static int cached[64] = {};
+    int dev = 0;
+    if (hipGetDevice(&dev) != hipSuccess || dev < 0 || dev >= 64) return false;
+    int v = cached[dev];
+    if (v != 0) return v > 0;
+    hipDeviceProp_t prop{};
+    bool ok = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
+              (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0);
+    cached[dev] = ok ? 1 : -1;
+    return ok;
+#else
+    return false;
+#endif
+}
+
 }  // namespace
 
 void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
@@ -548,11 +566,9 @@ void bf16_gemv_fp32_mmvf_pair(const float* x, int64_t ldx, const uint16_t* w0, f
     const unsigned tiles = (unsigned) ((n_tok + 7) / 8);
     // one tile: as few rows a block as keep the launch to one wave; wider windows: the multi kernel's choice
     const int sms = sm_count();
-#if defined(BASALT_HIP_GFX11)
-    const int rows = tiles >= 4 ? 4 : tiles > 1 ? 2 : n_out <= 3 * sms ? 1 : n_out <= 6 * sms ? 2 : 4;
-#else
-    const int rows = tiles >= 4 ? 4 : tiles > 1 ? 2 : n_out <= sms ? 1 : n_out <= 2 * sms ? 2 : 4;
-#endif
+    const int rows = tiles >= 4 ? 4 : tiles > 1 ? 2 :
+        (is_gfx11() ? (n_out <= 3 * sms ? 1 : n_out <= 6 * sms ? 2 : 4)
+                    : (n_out <= sms ? 1 : n_out <= 2 * sms ? 2 : 4));
     const dim3 grid((unsigned) ((n_out + rows - 1) / rows), tiles);
     const int ni = (int) n_in, n0i = (int) n0, n1i = (int) n1;
 #define MMVF_P(N, NT, R) launch_pdl(bf16_f32_mmvf_pair_kernel<N, NT, R>, grid, dim3(N), 0, st, x, ldx, w0, y0, ldy0, n0i, \
