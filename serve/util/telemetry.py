@@ -1,7 +1,8 @@
 """Hardware readings for GET /metrics, sampled once a second on a background thread.
 
-GPU readings come from NVML through ctypes (NVIDIA) or the amdgpu sysfs (AMD); CPU, RAM and disk from psutil,
-falling back to /proc (no disk rate). Unreadable values are None and never stop the server.
+GPU readings come from NVML through ctypes (NVIDIA), ADLX on Windows AMD, or the amdgpu sysfs on
+Linux AMD; CPU, RAM and disk from psutil, falling back to /proc (no disk rate). Unreadable values
+are None and never stop the server.
 """
 from __future__ import annotations
 
@@ -14,6 +15,8 @@ import subprocess
 import sys
 import threading
 import time
+
+from serve.util.adlx import AdlxGpu
 
 HISTORY = 60
 
@@ -404,9 +407,11 @@ class _AmdSysfs:
 
 
 def gpu_reader(index=0):
-    """The card's readings: NVML on NVIDIA, the amdgpu sysfs on AMD."""
+    """The card's readings: NVML on NVIDIA; ADLX on Windows AMD; the amdgpu sysfs on Linux AMD."""
     g = _Nvml(index)
-    return g if g.ok() else _AmdSysfs(index)
+    if g.ok():
+        return g
+    return AdlxGpu(index) if sys.platform == "win32" else _AmdSysfs(index)
 
 
 # ------------------------------------------------------------------------------------------------ CPU / RAM
