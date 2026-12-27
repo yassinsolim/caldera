@@ -247,8 +247,8 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
     ba_join();
     // the encoder runs on the main card: make it current for the whole borrow, refill and table upload (the caller's
     // thread may have been left on a stage's device).  The stage cards are touched only by the res_upload below.
-    const basalt::core::OnDevice on_main(0);
-    if (!ver.wait_commit(e) || !finish_loan_return(true, e)) return false;
+    const basalt::core::OnDevice on_main(home_dev());
+    if (!ver.wait_commit(e) || (pipe_batch_on && !ver_b.wait_commit(e)) || !finish_loan_return(true, e)) return false;
     apply_pending(true);
     if (!xq_drain()) { e = "an adaptive swap failed"; return false; }
     if (cudaDeviceSynchronize() != cudaSuccess) { e = std::string("device: ") + cudaGetErrorString(cudaGetLastError()); return false; }
@@ -280,6 +280,12 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
         return false;
     }
     const int32_t first = (int32_t) (p.cache->slots() - k);
+    const uint64_t off = (uint64_t) p.cache->bytes_of(first);
+    const uint64_t span = part_bytes(p, first);
+    if (off + span > (uint64_t) p.cache->mapped_bytes()) {
+        e = "the image encoder does not fit the cache's mapped extent";
+        return false;
+    }
     for (int64_t l = p.lb; l < p.le; ++l)
         for (int64_t ex = 0; ex < g.n_expert; ++ex) {
             const size_t i = (size_t) (l * g.n_expert + ex);
@@ -303,7 +309,7 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
 void Engine::vis_detach() {
     if (pf_parts.empty()) return;
     // the refill targets the main card's cache: its own device must be current while the copies are queued
-    const basalt::core::OnDevice on_main(0);
+    const basalt::core::OnDevice on_main(home_dev());
     PfPart& p = pf_parts[0];
     if (vis_attached_tokens > 0) vis_enc.detach();
     vis_attached_tokens = 0;

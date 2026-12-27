@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/models/qwen4exp/vision_geometry.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
@@ -219,6 +220,16 @@ int resident_plan(Context& context) {
     // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today
     if (kv_tail_slots > 0)
         lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - kv_tail_slots) : xcache.slots() - kv_tail_slots;
+    // the in-engine image encoder borrows slots from the tail of xcache (when no prompt loan is out); keep those
+    // slots' experts in RAM too so vis_attach has room without hitting unbacked slots
+    if (o.vision_in_engine && o.serve && d_res != nullptr && xcache.slots() > 0 && context.vis_enc != nullptr) {
+        const int64_t vis_k = serve_loans::cache_slots_for(
+            xcache, context.vis_enc->arena_bytes(vision_geometry().max_tokens));
+        if (vis_k > 0 && vis_k <= xcache.slots()) {
+            const int64_t vis_from = xcache.slots() - vis_k;
+            lend_from = lend_from >= 0 ? std::min(lend_from, vis_from) : vis_from;
+        }
+    }
     // ---- the start-up picks for the settings the user left out (peer-exclusive, resident RAM, pool affinity and
     // size): one pure rule over what this machine and pack have, so a given setting is never replaced.  The pool is
     // built here, with the picks.

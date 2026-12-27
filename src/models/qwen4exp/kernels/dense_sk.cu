@@ -970,7 +970,7 @@ __global__ void __launch_bounds__(256, 4) dense_sk_wmma_gfx11_kernel(const uint8
 
 // 32 rows/CTA variant for gfx11: reuses X registers across two 16-row N tiles (exact same chain order).
 template <int T, int CH>
-__global__ void __launch_bounds__(256, CH == 4 ? 4 : 2) dense_sk_wmma_gfx11_32_kernel(
+__global__ void __launch_bounds__(256, CH == 4 ? 4 : 3) dense_sk_wmma_gfx11_32_kernel(
     const uint8_t* __restrict__ w0, float* __restrict__ y0, int n0,
     const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
     const uint8_t* __restrict__ x) {
@@ -990,9 +990,6 @@ __global__ void __launch_bounds__(256, CH == 4 ? 4 : 2) dense_sk_wmma_gfx11_32_k
     const uint8_t* wr0 = wm + (size_t) (row + l) * K + h * 128;
     const uint8_t* wr1 = wr0 + (size_t) 16 * K;
     const auto chunk = [&](int i) { return odd + (CH == 4 ? 2 * i : (i == 0 ? 0 : i == 1 ? 6 : 2 * i - 2)); };
-    uint4 wv0[8], wv1[8];
-#pragma unroll
-    for (int j = 0; j < 8; ++j) wv0[j] = dense_stream16(wr0 + chunk(0) * 512 + j * 16);
     float acc0[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
     float acc1[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
 #pragma unroll 1
@@ -1015,39 +1012,46 @@ __global__ void __launch_bounds__(256, CH == 4 ? 4 : 2) dense_sk_wmma_gfx11_32_k
                 xb[2 * k + 1] = *(gv4*) (bp + k * kQ81B + 20);
             }
         }
+        {
+            uint4 wv0[8];
 #pragma unroll
-        for (int j = 0; j < 8; ++j) wv1[j] = dense_stream16(wr1 + c * 512 + j * 16);
+            for (int j = 0; j < 8; ++j) wv0[j] = dense_stream16(wr0 + c * 512 + j * 16);
+            __builtin_amdgcn_sched_barrier(0);
 #pragma unroll
-        for (int k = 0; k < 4; ++k) {
-            const int d0 = xs[k];
-            const v4i32 b0 = xb[2 * k], b1 = xb[2 * k + 1];
-            const float s = __half2float(__ushort_as_half((unsigned short) (d0 & 0xffff)));
-            v4i32 a0, a1;
-            __builtin_memcpy(&a0, &wv0[2 * k], 16);
-            __builtin_memcpy(&a1, &wv0[2 * k + 1], 16);
-            v8i32 d = {0, 0, 0, 0, 0, 0, 0, 0};
-            d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a0, true, b0, d, false);
-            d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a1, true, b1, d, false);
+            for (int k = 0; k < 4; ++k) {
+                const int d0 = xs[k];
+                const v4i32 b0 = xb[2 * k], b1 = xb[2 * k + 1];
+                const float s = __half2float(__ushort_as_half((unsigned short) (d0 & 0xffff)));
+                v4i32 a0, a1;
+                __builtin_memcpy(&a0, &wv0[2 * k], 16);
+                __builtin_memcpy(&a1, &wv0[2 * k + 1], 16);
+                v8i32 d = {0, 0, 0, 0, 0, 0, 0, 0};
+                d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a0, true, b0, d, false);
+                d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a1, true, b1, d, false);
 #pragma unroll
-            for (int e = 0; e < 8; ++e) acc0[e] = fmaf(s, (float) d[e], acc0[e]);
+                for (int e = 0; e < 8; ++e) acc0[e] = fmaf(s, (float) d[e], acc0[e]);
+            }
         }
-        if (i + 1 < NCW) {
+        __builtin_amdgcn_sched_barrier(0);
+        {
+            uint4 wv1[8];
 #pragma unroll
-            for (int j = 0; j < 8; ++j) wv0[j] = dense_stream16(wr0 + chunk(i + 1) * 512 + j * 16);
-        }
+            for (int j = 0; j < 8; ++j) wv1[j] = dense_stream16(wr1 + c * 512 + j * 16);
+            __builtin_amdgcn_sched_barrier(0);
 #pragma unroll
-        for (int k = 0; k < 4; ++k) {
-            const int d0 = xs[k];
-            const v4i32 b0 = xb[2 * k], b1 = xb[2 * k + 1];
-            const float s = __half2float(__ushort_as_half((unsigned short) (d0 & 0xffff)));
-            v4i32 a0, a1;
-            __builtin_memcpy(&a0, &wv1[2 * k], 16);
-            __builtin_memcpy(&a1, &wv1[2 * k + 1], 16);
-            v8i32 d = {0, 0, 0, 0, 0, 0, 0, 0};
-            d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a0, true, b0, d, false);
-            d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a1, true, b1, d, false);
+            for (int k = 0; k < 4; ++k) {
+                const int d0 = xs[k];
+                const v4i32 b0 = xb[2 * k], b1 = xb[2 * k + 1];
+                const float s = __half2float(__ushort_as_half((unsigned short) (d0 & 0xffff)));
+                v4i32 a0, a1;
+                __builtin_memcpy(&a0, &wv1[2 * k], 16);
+                __builtin_memcpy(&a1, &wv1[2 * k + 1], 16);
+                v8i32 d = {0, 0, 0, 0, 0, 0, 0, 0};
+                d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a0, true, b0, d, false);
+                d = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a1, true, b1, d, false);
 #pragma unroll
-            for (int e = 0; e < 8; ++e) acc1[e] = fmaf(s, (float) d[e], acc1[e]);
+                for (int e = 0; e < 8; ++e) acc1[e] = fmaf(s, (float) d[e], acc1[e]);
+            }
         }
         asm volatile("" : : "v"(acc0[0]), "v"(acc1[0]));
         if (i >= 1 && l < T) {

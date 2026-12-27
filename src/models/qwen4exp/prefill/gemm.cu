@@ -1587,17 +1587,11 @@ f16_vdot2_gfx103_kernel(const uint16_t* __restrict__ X, const uint16_t* __restri
                     uint4 b_u1 = *reinterpret_cast<const uint4*>(&sw[cur][kp][n_base1]);
                     __builtin_memcpy(&vb[4], &b_u1, 16);
                 }
-                float a0[RM], a1[RM];
-#pragma unroll
-                for (int i = 0; i < RM; ++i) { a0[i] = (float)va[i][0]; a1[i] = (float)va[i][1]; }
 #pragma unroll
                 for (int j = 0; j < RN; ++j) {
-                    const float b0 = (float)vb[j][0];
-                    const float b1 = (float)vb[j][1];
 #pragma unroll
                     for (int i = 0; i < RM; ++i) {
-                        asm("v_fma_f32 %0, %1, %2, %0" : "+v"(acc[i][j]) : "v"(a0[i]), "v"(b0));
-                        asm("v_fma_f32 %0, %1, %2, %0" : "+v"(acc[i][j]) : "v"(a1[i]), "v"(b1));
+                        acc[i][j] = __builtin_amdgcn_fdot2(va[i], vb[j], acc[i][j], false);
                     }
                 }
             }
@@ -1782,17 +1776,11 @@ f16_vdot2_gfx103_grouped_kernel(F16GroupDevArgs args, int N, int K) {
                     uint4 b_u1 = *reinterpret_cast<const uint4*>(&sw[cur][kp][n_base1]);
                     __builtin_memcpy(&vb[4], &b_u1, 16);
                 }
-                float a0[RM], a1[RM];
-#pragma unroll
-                for (int i = 0; i < RM; ++i) { a0[i] = (float)va[i][0]; a1[i] = (float)va[i][1]; }
 #pragma unroll
                 for (int j = 0; j < RN; ++j) {
-                    const float b0 = (float)vb[j][0];
-                    const float b1 = (float)vb[j][1];
 #pragma unroll
                     for (int i = 0; i < RM; ++i) {
-                        asm("v_fma_f32 %0, %1, %2, %0" : "+v"(acc[i][j]) : "v"(a0[i]), "v"(b0));
-                        asm("v_fma_f32 %0, %1, %2, %0" : "+v"(acc[i][j]) : "v"(a1[i]), "v"(b1));
+                        acc[i][j] = __builtin_amdgcn_fdot2(va[i], vb[j], acc[i][j], false);
                     }
                 }
             }
@@ -3402,10 +3390,10 @@ void Gemm::f16_grouped(const F16GroupItem* items, int n, int64_t N, int64_t K) {
                 const int cu = hip_cu_count(dev);
                 const int gx128 = (int) ((N + 127) / 128);
                 if (max2 <= 16) {
-                    if (cu <= 24 && gx128 * n2 >= cu) dispatch_bucket(b2, n2, 16, 128, 128, 5);
+                    if (cu <= 40 && gx128 * n2 >= cu) dispatch_bucket(b2, n2, 16, 128, 128, 5);
                     else dispatch_bucket(b2, n2, 16, 64, 64, 6);
                 } else {
-                    if (cu <= 24 && gx128 * n2 >= cu) dispatch_bucket(b2, n2, 32, 128, 128, 7);
+                    if (cu <= 40 && gx128 * n2 >= cu) dispatch_bucket(b2, n2, 32, 128, 128, 7);
                     else dispatch_bucket(b2, n2, 32, 64, 128, 8);
                 }
             } else if (max2 <= 16) {
