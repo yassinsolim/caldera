@@ -3994,17 +3994,18 @@ __global__ __launch_bounds__(256, 2) void moe_fp4_run_wmma_128_gfx12_kernel(Prod
                     const int32_t row = row_base + lr_out;
                     const float gscale = tiled_src ? p.gs[(int64_t)(gtile0 + (lr_out >> 6)) * kTileTokens + (lr_out & 63)]
                                                    : p.gs[p.ids[row]];
+                    const int64_t dst_row = p.dst_ids ? p.dst_ids[row] : row;
                     if (o0 < out_cols) {
                         const float h = eval_act(acc_g[mi][0][i] * gscale, acc_u[mi][0][i] * gscale,
                                                  p.gelu, p.gate_softcap, p.up_softcap, p.swiglu_limit, tail);
-                        if (p.dst_f16) p.dst_f16[(int64_t) row * p.ld_dst + o0] = basalt::kernels::f16_from_f32(h);
-                        else p.dst[(int64_t) row * p.ld_dst + o0] = h;
+                        if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o0] = basalt::kernels::f16_from_f32(h);
+                        else p.dst[dst_row * p.ld_dst + o0] = h;
                     }
                     if (o1 < out_cols) {
                         const float h = eval_act(acc_g[mi][1][i] * gscale, acc_u[mi][1][i] * gscale,
                                                  p.gelu, p.gate_softcap, p.up_softcap, p.swiglu_limit, tail);
-                        if (p.dst_f16) p.dst_f16[(int64_t) row * p.ld_dst + o1] = basalt::kernels::f16_from_f32(h);
-                        else p.dst[(int64_t) row * p.ld_dst + o1] = h;
+                        if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o1] = basalt::kernels::f16_from_f32(h);
+                        else p.dst[dst_row * p.ld_dst + o1] = h;
                     }
                 }
             }
@@ -4050,8 +4051,9 @@ __global__ __launch_bounds__(256, 2) void moe_fp4_run_wmma_128_gfx12_kernel(Prod
                         const int64_t o = n0 + wn * 64 + nj * 16 + d_col;
                         if (o < out_cols) {
                             const float v = acc[mi][nj][i] * gscale;
-                            if (p.dst_f16) p.dst_f16[(int64_t) row * p.ld_dst + o] = basalt::kernels::f16_from_f32(v);
-                            else p.dst[(int64_t) row * p.ld_dst + o] = v;
+                            const int64_t dst_row = p.dst_ids ? p.dst_ids[row] : row;
+                            if (p.dst_f16) p.dst_f16[dst_row * p.ld_dst + o] = basalt::kernels::f16_from_f32(v);
+                            else p.dst[dst_row * p.ld_dst + o] = v;
                         }
                     }
                 }
