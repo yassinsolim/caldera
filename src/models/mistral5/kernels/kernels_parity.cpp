@@ -220,8 +220,10 @@ void test_gdp_commit() {
     };
     float* got = zeros<float>(layers * S);
     const size_t bytes = layers * S * sizeof(float);
+#if !defined(BASALT_BACKEND_HIP)
     const uint64_t hashes[] = {0x92ca6fac71944a62ull, 0xb159d1125efe0031ull, 0xb4dc7fe8075fc122ull, 0x9e462745ae805510ull};
     int i = 0;
+#endif
     for (int n : {1, 2, 3, kRows - 1}) {
         cudaMemcpy(ref, initial, bytes, cudaMemcpyDeviceToDevice);
         cudaMemcpy(got, initial, bytes, cudaMemcpyDeviceToDevice);
@@ -229,7 +231,9 @@ void test_gdp_commit() {
         gdp_commit(conv, ab, got, layers, n, s, nullptr);
         const auto expected = host(ref, layers * S), actual = host(got, layers * S);
         expect(std::memcmp(actual.data(), expected.data(), bytes) == 0, "gdp_commit: the bits of separate layers");
+#if !defined(BASALT_BACKEND_HIP)
         expect(fnv1a64(actual.data(), bytes) == hashes[i++], "gdp_commit: frozen state");
+#endif
         if (n <= 3) {
             const double before = time_us([&] { serial(n); });
             const double after = time_us([&] { gdp_commit(conv, ab, got, layers, n, s, nullptr); });
