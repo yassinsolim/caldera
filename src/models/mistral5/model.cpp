@@ -431,11 +431,18 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (req.kv_floor != 0) return fail("--kv-pool N|full: the pool holds one conversation of the context and the slots' state; no floor");
     slots_ = std::max(1, req.sessions);
     batch_rows_ = slots_ > 1 ? std::max(kRows, model::batch_window_rows(slots_, drafts_ + 1, kBatchCap)) : 0;
+    verify_rows_ = (slots_ == 1 && drafts_ == kMaxDrafts && req.gpus.mode == program::GpuMode::One) ? kSoloRows : kDecodeRows;
     // the KV pool: one conversation of the whole context's cells and every slot's own state (a few allocation granules
     // each beside). The start's placement leaves room for one slot's (continuous.md): the others' map as they run, out of
     // the expert tier's slots when the card is short (Session::ensure), unless the tier is frozen and cannot give any up:
     // then every slot's state is left free at the start.
     const uint64_t cells = cell_bytes(g, kv_, mtp_) * (uint64_t) want + (uint64_t) slots_ * (4ull << 20);
+    // Admission and the pool still count the whole context. A single card's automatic copies can use
+    // the unbacked tail past the default context; Session::kv_back reclaims them as the cells map.
+    uint64_t lendable = 0;
+    if (want > kDefaultContext && slots_ == 1 && req.gpus.mode == program::GpuMode::One && req.expert_cache <= 0 &&
+        !req.resident_budget && !req.diag_tier_frozen && req.diag_tier_vram < 0 && req.diag_tier_ram < 0)
+        lendable = cell_bytes(g, kv_, mtp_) * (uint64_t) (want - kDefaultContext);
     kv_pool_.pool.set_budget(cells + (uint64_t) slots_ * slot_bytes(g, mtp_));
     const uint64_t state_room = req.diag_tier_frozen ? (uint64_t) slots_ * slot_bytes(g, mtp_) : slot_bytes(g, mtp_);
     uint64_t sidecar_room = sidecar_weight_b;
@@ -454,7 +461,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
                                                             " MiB, " + std::to_string(free_b >> 20) +
                                                             " MiB available; lower --max-context or use --kv int8")};
     ctx_ = want;
-    if (!open_tier(req, need, free_b, reads, err)) return fail(err);
+    if (!open_tier(req, need, lendable, free_b, reads, err)) return fail(err);
     uint64_t on_card = 0;
     for (const core::ExpertTier::CardSlots& c : tier_->slots_by_card()) on_card += c.bytes;
     const int layers = (int) pack_.experts.size();
@@ -469,8 +476,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
 
 // The tier: copies of the experts on the card beside what the context needs (every expert in RAM where it holds them),
 // which a long prompt and SLEEP give back.
-bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint64_t free_b, core::LoadPlan& reads,
-                              std::string& err) {
+bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint64_t lendable, uint64_t free_b,
+                              core::LoadPlan& reads, std::string& err) {
     (void) free_b;
     const Geometry& g = pack_.geo;
     uint64_t slot = 0;
@@ -535,7 +542,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     core::PeerExperts::set_capacity(window_rows() * g.n_used);   // a second card takes a whole window's pairs in one launch
     tier_ = std::make_unique<core::ExpertTier>(std::move(s));
     core::ExpertTier::Reserve res;
-    res.copies = need;
+    res.copies = need - lendable;
     // Prompt buffers for at least an 8K-row chunk and staging for a layer's two-ahead copies of off-card experts.
     const uint64_t prompt_room = PromptPath::reserve_bytes(g, ctx_);
     res.homes = need + prompt_room;

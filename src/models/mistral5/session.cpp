@@ -145,7 +145,7 @@ void lay_own(Own& o, const Geometry& g, A&& a) {
     o.rec_in = f((int64_t) ng * kRows * cc), o.rec_conv = f((int64_t) ng * kRows * cc), o.rec_ab = f((int64_t) ng * kRows * ab);
     o.logits = f((int64_t) kRows * g.n_vocab);
     o.h_last = f((kRows + 1) * E);   // the previous state followed by the window, contiguous for MTP history
-    o.pick = (int32_t*) a(4 * 32);
+    o.pick = (int32_t*) a(4 * (kSoloRows + 16));   // [0..kSoloRows-1] picks, [+0..+7] logprobs, [+8] redraw
 }
 
 // A bump allocator over a region (null: counting only), 256-byte aligned pieces.

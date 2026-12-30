@@ -506,6 +506,15 @@ void unit_tests() {
                   "back-to-back numbered files: second file indexed after line reset");
         }
     }
+    {   // lookup_rows: greedy-only extension beyond neural draft width, bounded by room & constraints
+        using S = SuffixDrafter;
+        check(S::lookup_rows(4, 32, 100, true, false) == 32, "a lookup can fill the verifier beyond a short neural chain");
+        check(S::lookup_rows(4, 32, 100, false, false) == 4, "sampled continuations keep the normal width");
+        check(S::lookup_rows(4, 32, 9, true, false) == 9, "a copied tail respects the remaining output budget");
+        check(S::lookup_rows(4, 32, 4, true, false) == 4, "a KV boundary keeps the normal width");
+        check(S::lookup_rows(4, 32, 32, true, true) == 4, "constrained requests keep the normal width");
+        check(S::lookup_rows(1, 1, 100, true, false) == 1, "disabled drafting stays disabled");
+    }
     std::printf("suffix_drafter unit tests: %s\n", g_fail ? "FAILED" : "OK");
 }
 }  // namespace

@@ -27,6 +27,8 @@ constexpr int64_t kDefaultContext = 32768;
 constexpr int kMaxSecondCards = 5;   // --gpu-mode peer: the experts' blocks of layers on up to five cards beside the main one
 /// MTP drafts after an anchor at most (the pack's depth caps it).
 constexpr int kMaxDrafts = 3;
+/// Greedy lookup verify width on a single card with one slot and full MTP depth (<= kRows).
+constexpr int kSoloRows = 32;
 // a subset draft head's spare rows (spec::DraftCtx), of which a prompt may take kDraftCtxPromptRows; the target's picks
 // are given rows kDraftCtxMin at a time
 constexpr int64_t kDraftCtxRows = 512, kDraftCtxPromptRows = 384, kDraftCtxMin = 4;
@@ -139,6 +141,8 @@ public:
     int batch_rows() const { return batch_rows_; }
     /// The rows a window of any kind holds at most: the hand-off's size.
     int window_rows() const { return batch_rows_ > kRows ? batch_rows_ : kRows; }
+    /// The rows a single-session decode/verify window holds at most (kSoloRows on one card with one slot and full MTP).
+    int verify_rows() const { return verify_rows_; }
     /// What every session shares: one stream (so a slot's work never runs beside another's on the shared buffers), the
     /// prompt path, the batch window's scratch and graphs. Made with the first session.
     cudaStream_t stream() const { return stream_; }
@@ -166,7 +170,8 @@ private:
     bool moe(const std::string& b, int layer, core::LoadPlan& reads, int file, MoeWeights& w, std::string& err);
     void* device_buf(uint64_t bytes);
     bool draft_vocab(std::string& err);
-    bool open_tier(const model::LoadRequest& req, uint64_t need, uint64_t free_b, core::LoadPlan& reads, std::string& err);
+    bool open_tier(const model::LoadRequest& req, uint64_t need, uint64_t lendable, uint64_t free_b, core::LoadPlan& reads,
+                   std::string& err);
 
     Pack pack_;
     model::ModelDesc desc_;
@@ -205,7 +210,7 @@ private:
     uint64_t stage_slot_ = 0;
     int prompt_chunk_from_ = chunk_from_rows(0, 0);
     mutable ImageEncoder vis_;
-    int slots_ = 1, batch_rows_ = 0;
+    int slots_ = 1, batch_rows_ = 0, verify_rows_ = kDecodeRows;
     cudaStream_t stream_ = nullptr, side_ = nullptr;
     cudaEvent_t fork_ev_ = nullptr, join_ev_ = nullptr;
     std::unique_ptr<PromptPath> prompt_;

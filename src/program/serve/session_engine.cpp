@@ -63,8 +63,9 @@ public:
         // one policy for the solo windows and one for the batch windows, whose rounds cost differently; --reproducible
         // prices the windows by the prior shape alone, so the picks follow the drafts' outcomes
         const double off_card = session().off_card_expert_share();
-        policy.emplace(session().max_window(), 0.03, session().timed_windows() && !o.reproducible, off_card);
-        bpolicy.emplace(session().max_window(), 0.03, session().timed_windows() && !o.reproducible, off_card);
+        const int policy_cap = std::max(session().max_window(), session().max_lookup_window());
+        policy.emplace(policy_cap, 0.03, session().timed_windows() && !o.reproducible, off_card);
+        bpolicy.emplace(policy_cap, 0.03, session().timed_windows() && !o.reproducible, off_card);
         if (lookup_on()) sfx.emplace(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
         if (o.batch > 0) {
             bs.resize((size_t) o.batch);
@@ -1339,7 +1340,7 @@ public:
         hybrid_drafts_ = false;
         drafts_.assign((size_t) max_window(), 0);
         conf_.assign((size_t) max_window(), 0.0f);
-        sbuf_.assign((size_t) max_window(), 0);
+        sbuf_.assign((size_t) std::max(max_window(), max_lookup_window()), 0);
         if (rt_.sfx && (!in_slot || solo_req) && !sfx_sync_.consume_synced(ids32.size())) {
             rt_.sfx->sync(ids32.data(), ids32.size());
             if (runtime_.text_tokenizer.loaded()) {
@@ -1365,6 +1366,7 @@ public:
         }
     }
     int max_window() const { return rt_.session().max_window(); }
+    int max_lookup_window() const { return std::max({1, rt_.session().max_window(), rt_.session().max_lookup_window()}); }
     int max_verify_window() const { return std::max({1, rt_.session().max_window(), rt_.session().max_verify_window()}); }
     int draft_window() {
         if (n_draft_ > 0 && conf_[0] > 1.5f)
@@ -1382,9 +1384,13 @@ public:
     // expects more tokens per ms from it
     void lookup_window(int& T, bool& from_sfx, int& sfx_match) {
         if (!rt_.sfx || first_window || ppl != nullptr) return;
-        const int most = (int) std::min<int64_t>(max_window(), most_rows());
-        if (most < 2) return;
         const bool constrained = ppl != nullptr || (gguard && gguard->on());
+        const int64_t room = most_rows();
+        const int64_t left = max_new > 0 ? std::max<int64_t>(0, max_new - produced_n) : room;
+        const int most = basalt::spec::SuffixDrafter::lookup_rows(
+            (int) std::min<int64_t>(max_window(), room), max_lookup_window(),
+            std::min<int64_t>(room, left), req_sp.greedy, constrained);
+        if (most < 2) return;
         if (req_sp.greedy && !constrained && runtime_.text_tokenizer.loaded() &&
             most >= basalt::spec::SuffixDrafter::LONG_ORDER + 1) {
             const int64_t left = max_new > 0 ? max_new - produced_n : (int64_t) most;
@@ -1549,7 +1555,14 @@ public:
         // Skip launching the GPU drafter when prompt lookup already has a long high-confidence exact match at the new tail.
         if (rt_.sfx && ppl == nullptr && a >= e0) {
             int pre_match = 0;
-            const int pre_k = rt_.sfx->propose_after(outv.data() + e0, (size_t) (a - e0 + 1), max_window() - 1, sbuf_.data(), &pre_match);
+            const int64_t room = most_rows();
+            const int64_t left = max_new > 0 ? std::max<int64_t>(0, max_new - produced_n - (a - e0 + 1)) : room;
+            const int pre_most = basalt::spec::SuffixDrafter::lookup_rows(
+                (int) std::min<int64_t>(max_window(), room), max_lookup_window(),
+                std::min<int64_t>(room, left), req_sp.greedy, gguard && gguard->on());
+            const int pre_k = pre_most >= 2
+                ? rt_.sfx->propose_after(outv.data() + e0, (size_t) (a - e0 + 1), pre_most - 1, sbuf_.data(), &pre_match)
+                : 0;
             if (pre_match >= 2 * basalt::spec::SuffixDrafter::LONG_ORDER && pre_k >= basalt::spec::SuffixDrafter::LONG_ORDER &&
                 rt_.policy->lookup_rate(pre_match) >= 0.90) {
                 after_launch();

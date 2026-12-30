@@ -25,6 +25,13 @@ public:
     static constexpr int WAYS = 8;
     static constexpr int LONG_ORDER = 8;
 
+    /// Only extend greedy copies. A sampled continuation tends to diverge early, leaving most of
+    /// a wide verification unused. Keep the regular window at a short tail or under a grammar.
+    static constexpr int lookup_rows(int neural, int lookup, int64_t room, bool greedy, bool constrained) {
+        if (!greedy || constrained || room <= neural) return neural;
+        return room < lookup ? (int) room : lookup;
+    }
+
     explicit SuffixDrafter(int min_match = 3, int max_match = 32, size_t capacity_tokens = 1u << 19);
 
     void reset();
