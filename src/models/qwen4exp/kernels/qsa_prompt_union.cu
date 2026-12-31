@@ -1479,7 +1479,7 @@ struct UnionParts {
 constexpr int kPartRow = 16 * 8 + 2;            // a thread's acc, mx, sum
 constexpr int kPartFloats = 128 * kPartRow;
 
-template <bool Q8, bool GATE, bool BF, bool NV4 = false>
+template <bool Q8, bool GATE, bool BF, bool NV4 = false, bool PART = false>
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__)
 __global__ void __launch_bounds__(UTHREADS_GFX12, UMIN_BLOCKS_GFX12)
 #else
@@ -1911,9 +1911,12 @@ __global__ void __launch_bounds__(UTHREADS_GFX12, Q8 ? UMIN_BLOCKS_GFX12 : 1)
     float mx = -INFINITY, smx = 0.0f, sum = 0.0f;
     constexpr float scale = 1.4426950408889634f / 16.0f;
     Rows ahead{};
-    const int stages = (end + N - 1) / N, per_part = (stages + up.n - 1) / up.n;
-    const int first = up.n > 1 ? (int) blockIdx.z * per_part * N : 0;
-    const int stop = up.n > 1 ? min(end, first + per_part * N) : end;
+    int first = 0, stop = end;
+    if constexpr (PART) {
+        const int stages = (end + N - 1) / N, per_part = (stages + up.n - 1) / up.n;
+        first = (int) blockIdx.z * per_part * N;
+        stop = min(end, first + per_part * N);
+    }
     if (first < stop) {
         write_rows(fetch(first));
         lds_sync();
@@ -2067,34 +2070,36 @@ __global__ void __launch_bounds__(UTHREADS_GFX12, Q8 ? UMIN_BLOCKS_GFX12 : 1)
             }
         }
     }
-    if (up.n > 1) {
-        const size_t cell = (size_t) group * n_kv_heads + head;
-        float* base = up.state + cell * up.n * kPartFloats + (size_t) t * kPartRow;
-        float* mine_p = base + (size_t) blockIdx.z * kPartFloats;
+    if constexpr (PART) {
+        if (up.n > 1) {
+            const size_t cell = (size_t) group * n_kv_heads + head;
+            float* base = up.state + cell * up.n * kPartFloats + (size_t) t * kPartRow;
+            float* mine_p = base + (size_t) blockIdx.z * kPartFloats;
 #pragma unroll
-        for (int n = 0; n < 16; ++n) *reinterpret_cast<wmma_v8f32_u*>(mine_p + n * 8) = acc[n];
-        mine_p[128] = mx;
-        mine_p[129] = sum;
-        __shared__ int last_part;
-        __threadfence();
-        __syncthreads();
-        if (t == 0) last_part = atomicAdd(up.done + cell, 1) == up.n - 1;
-        __syncthreads();
-        if (!last_part) return;
-        __threadfence();
-        float M = -INFINITY;
-        for (int k = 0; k < up.n; ++k) M = fmaxf(M, __ldcg(base + (size_t) k * kPartFloats + 128));
+            for (int n = 0; n < 16; ++n) *reinterpret_cast<wmma_v8f32_u*>(mine_p + n * 8) = acc[n];
+            mine_p[128] = mx;
+            mine_p[129] = sum;
+            __shared__ int last_part;
+            __threadfence();
+            __syncthreads();
+            if (t == 0) last_part = atomicAdd(up.done + cell, 1) == up.n - 1;
+            __syncthreads();
+            if (!last_part) return;
+            __threadfence();
+            float M = -INFINITY;
+            for (int k = 0; k < up.n; ++k) M = fmaxf(M, __ldcg(base + (size_t) k * kPartFloats + 128));
 #pragma unroll
-        for (int n = 0; n < 16; ++n) acc[n] = {0, 0, 0, 0, 0, 0, 0, 0};
-        sum = 0.0f;
-        for (int k = 0; k < up.n; ++k) {
-            const float* o = base + (size_t) k * kPartFloats;
-            const float mk = __ldcg(o + 128);
-            if (mk == -INFINITY) continue;
-            const float w = ex2((mk - M) * scale);
-            sum = __fmaf_rn(w, __ldcg(o + 129), sum);
+            for (int n = 0; n < 16; ++n) acc[n] = {0, 0, 0, 0, 0, 0, 0, 0};
+            sum = 0.0f;
+            for (int k = 0; k < up.n; ++k) {
+                const float* o = base + (size_t) k * kPartFloats;
+                const float mk = __ldcg(o + 128);
+                if (mk == -INFINITY) continue;
+                const float w = ex2((mk - M) * scale);
+                sum = __fmaf_rn(w, __ldcg(o + 129), sum);
 #pragma unroll
-            for (int n = 0; n < 16; ++n) acc[n] += w * *reinterpret_cast<const wmma_v8f32_u*>(o + n * 8);
+                for (int n = 0; n < 16; ++n) acc[n] += w * *reinterpret_cast<const wmma_v8f32_u*>(o + n * 8);
+            }
         }
     }
     float pmax = 0.0f;
@@ -2772,7 +2777,9 @@ bool union_attn_ready() {
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
         if (qsa_union_is_gfx12()) {
-            if (cudaFuncSetAttribute(union_attn_gfx12_kernel<Q8, GATE, BF, NV4>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+            if (cudaFuncSetAttribute(union_attn_gfx12_kernel<Q8, GATE, BF, NV4, false>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                     union_smem_gfx12_bytes<Q8, NV4>()) != cudaSuccess ||
+                cudaFuncSetAttribute(union_attn_gfx12_kernel<Q8, GATE, BF, NV4, true>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                      union_smem_gfx12_bytes<Q8, NV4>()) != cudaSuccess) {
                 cudaGetLastError();
                 return false;
@@ -2816,8 +2823,12 @@ bool launch_attn(const void* q, const QsaAttnPools& pools, const UnionTile* tile
     if (!union_attn_ready<Q8, GATE, BF, NV4>()) return false;
     if (qsa_union_is_gfx12()) {
         const int bytes = union_smem_gfx12_bytes<Q8, NV4>();
-        union_attn_gfx12_kernel<Q8, GATE, BF, NV4><<<dim3((unsigned) groups, (unsigned) s.n_head_kv, (unsigned) up.n), UTHREADS_GFX12, bytes, st>>>(
-            q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq, up);
+        if (up.n > 1)
+            union_attn_gfx12_kernel<Q8, GATE, BF, NV4, true><<<dim3((unsigned) groups, (unsigned) s.n_head_kv, (unsigned) up.n), UTHREADS_GFX12, bytes, st>>>(
+                q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq, up);
+        else
+            union_attn_gfx12_kernel<Q8, GATE, BF, NV4, false><<<dim3((unsigned) groups, (unsigned) s.n_head_kv), UTHREADS_GFX12, bytes, st>>>(
+                q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq, up);
     } else {
         const int bytes = (int) sizeof(UnionSmem<Q8>);
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
