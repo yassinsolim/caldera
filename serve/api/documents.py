@@ -41,6 +41,7 @@ MAX_PART_BYTES = 64 << 20           # one XML part of an Office file, unpacked
 MAX_OFFICE_BYTES = 64 << 20         # all XML parts read from one Office file together, unpacked
 MAX_OFFICE_ENTRIES = 10000          # archive entries allowed in one Office zip file
 MAX_OFFICE_PARTS = 1000             # XML parts read from one Office file (guards repeated refs)
+MAX_OFFICE_TEXT = 16 << 20          # characters of text all Office files of one request may give (a cell can repeat a string)
 MAX_CELL_GAP = 64                   # empty cells written out between two cells of a sheet's row; a wider gap is closed
 _TEXT_TYPES = ("application/json", "application/xml", "application/x-yaml", "application/yaml", "application/csv",
                "application/javascript", "application/x-sh")
@@ -76,10 +77,11 @@ def sources(allowed: ImageSources):
     """While a request is turned into messages: a document named by URL or path is read under `allowed`, the policy
     its images get. Outside one, every such document is refused."""
     _request.allowed = allowed
+    _request.office_text = [0]
     try:
         yield
     finally:
-        _request.allowed = None
+        _request.allowed = _request.office_text = None
 
 
 def _fetch(source: str, name: str) -> bytes:
@@ -393,19 +395,28 @@ def _read_office(data: bytes, name: str, kind: str) -> tuple[str, str]:
             names = {i.filename for i in infos}
             state = [0, 0]   # [cumulative unpacked bytes read, XML parts read]
             part = lambda path: _xml(z, path, state)   # noqa: E731
+            spent = getattr(_request, "office_text", None) or [0]   # outside a request each file counts alone
+
+            def take(text: str) -> str:
+                spent[0] += len(text) + 3                            # with the separator after it
+                if spent[0] > MAX_OFFICE_TEXT:
+                    raise ValueError(f"document {name!r}: the Office files of a request are limited to "
+                                     f"{MAX_OFFICE_TEXT >> 20} Mi characters of text")
+                return text
+
             if kind == "docx":
-                return _docx(part("word/document.xml")), ""
+                return _docx(part("word/document.xml"), take), ""
             if kind == "pptx":
                 slides = _targets(part, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "ppt/",
                                   f"{_PR}Relationship", "sldIdLst")
-                body = "\n\n".join(f"[slide {k}]\n" + _paragraphs(part(path), f"{_A}p", f"{_A}t")
+                body = "\n\n".join(f"[slide {k}]\n" + _paragraphs(part(path), f"{_A}p", f"{_A}t", take)
                                     for k, (_, path) in enumerate(slides, 1))
                 return body, f'slides="{len(slides)}"'
             sheets = _targets(part, "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/", f"{_PR}Relationship",
                               "sheets")
-            shared = [_text_of_node(si, f"{_S}t") for si in part("xl/sharedStrings.xml").iter(f"{_S}si")] \
+            shared = [take(_text_of_node(si, f"{_S}t")) for si in part("xl/sharedStrings.xml").iter(f"{_S}si")] \
                 if "xl/sharedStrings.xml" in names else []
-            body = "\n\n".join(f"[sheet {title}]\n" + _sheet(part(path), shared) for title, path in sheets)
+            body = "\n\n".join(f"[sheet {title}]\n" + _sheet(part(path), shared, take) for title, path in sheets)
             return body, f'sheets="{len(sheets)}"'
     except ValueError:
         raise
@@ -464,11 +475,11 @@ def _text_of_node(node, tag: str) -> str:
     return "".join(t.text or "" for t in node.iter(tag))
 
 
-def _paragraphs(root, p_tag: str, t_tag: str) -> str:
-    return "\n".join(line for line in (_text_of_node(p, t_tag) for p in root.iter(p_tag)) if line.strip())
+def _paragraphs(root, p_tag: str, t_tag: str, take) -> str:
+    return "\n".join(line for line in (take(_text_of_node(p, t_tag)) for p in root.iter(p_tag)) if line.strip())
 
 
-def _docx(root) -> str:
+def _docx(root, take) -> str:
     def para(p) -> str:
         out = []
         for node in p.iter():
@@ -478,7 +489,7 @@ def _docx(root) -> str:
                 out.append("\t")
             elif node.tag in (f"{_W}br", f"{_W}cr"):
                 out.append("\n")
-        return "".join(out)
+        return take("".join(out))
 
     body = root.find(f"{_W}body")
     lines = []
@@ -500,23 +511,23 @@ def _column(ref: str) -> int:
     return n - 1
 
 
-def _sheet(root, shared: list[str]) -> str:
+def _sheet(root, shared: list[str], take) -> str:
     rows = []
     for row in root.iter(f"{_S}row"):
         cells = []
         for c in row.iter(f"{_S}c"):
             gap = _column(c.get("r") or "") - len(cells)   # Excel leaves empty cells out of the file
             if 0 < gap <= MAX_CELL_GAP:
-                cells += [""] * gap
+                cells += [take("") for _ in range(gap)]
             kind, v = c.get("t"), c.find(f"{_S}v")
             if kind == "s" and v is not None and (v.text or "").isdigit() and int(v.text) < len(shared):
-                cells.append(shared[int(v.text)])
+                cells.append(take(shared[int(v.text)]))
             elif kind == "inlineStr":
-                cells.append(_text_of_node(c, f"{_S}t"))
+                cells.append(take(_text_of_node(c, f"{_S}t")))
             elif kind == "b" and v is not None:
-                cells.append("TRUE" if v.text == "1" else "FALSE")
+                cells.append(take("TRUE" if v.text == "1" else "FALSE"))
             else:
-                cells.append((v.text or "") if v is not None else "")
+                cells.append(take((v.text or "") if v is not None else ""))
         if any(cells):
             rows.append(" | ".join(cells))
     return "\n".join(rows)

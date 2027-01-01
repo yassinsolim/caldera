@@ -390,6 +390,30 @@ class OfficeFiles(unittest.TestCase):
                 self.read(multi_slide, name="entries.pptx")
             self.assertIn("too many entries", str(e.exception))
 
+    def test_text_is_capped_however_small_the_file(self):
+        def repeats(n: int) -> bytes:
+            with zipfile.ZipFile(io.BytesIO(XLSX)) as z:
+                parts = {k: z.read(k).decode() for k in z.namelist()}
+            parts["xl/sharedStrings.xml"] = f"<sst {S}><si><t>{'x' * 1000}</t></si></sst>"
+            parts["xl/worksheets/sheet1.xml"] = (f"<worksheet {S}><sheetData><row>" + '<c t="s"><v>0</v></c>' * n
+                                                 + "</row></sheetData></worksheet>")
+            return office(parts)
+
+        nested = ('<w:tbl><w:tr><w:tc>' * 20 + f"<w:p><w:r><w:t>{'x' * 100}</w:t></w:r></w:p>" + '</w:tc></w:tr></w:tbl>' * 20)
+        tables = office({"word/document.xml": f"<w:document {W}><w:body>{nested}</w:body></w:document>"})
+        with mock.patch.object(documents, "MAX_OFFICE_TEXT", 10_000):
+            self.assertIn("x" * 1000, self.read(repeats(5)))
+            for data in (repeats(20), tables):
+                with self.assertRaises(ValueError) as e:
+                    self.read(data)
+                self.assertIn("characters of text", str(e.exception))
+            # Files that each fit count together within one request, and the next request starts over.
+            for _ in range(2):
+                with documents.sources(ImageSources()):
+                    self.read(repeats(5))
+                    with self.assertRaises(ValueError):
+                        self.read(repeats(5))
+
 
 class Refusals(unittest.TestCase):
     def refused(self, block: dict, words: str):
