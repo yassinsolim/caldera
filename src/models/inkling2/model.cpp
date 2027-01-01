@@ -494,7 +494,9 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         const uint64_t spare = spare_base > vision_modules ? spare_base - vision_modules : 0;   // [vision]
         // the slots: --max-running's count, fewer when the card cannot hold them beside one conversation of the whole context
         int n_sess = std::max(req.sessions, 1);
-        if (!core::vmm::supported()) return fail("the KV pool needs virtual memory management, which this card does not offer");
+        if (!core::vmm::supported())
+            return fail("the KV pool needs virtual memory management, which this card or its runtime does not offer "
+                        "(on ROCm before HIP 7.14, BASALT_DISABLE_VMM=0 uses it despite the faults seen there)");
         const uint64_t gran = core::vmm::granularity();
         // DSPARK HOOK: a session's drafter beside its own buffers, its full layers' cells in the main card's pool
         // with the pool a session's rings are a fixed region of it (ring_on), mapped while it holds a conversation

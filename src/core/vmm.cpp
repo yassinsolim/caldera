@@ -6,11 +6,11 @@
 
 #if defined(BASALT_BACKEND_HIP)
 
+#include "basalt/gpu/hip_policy.hpp"
 #include "basalt/gpu/runtime.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -75,9 +75,24 @@ hipMemAllocationProp device_prop(int dev) {
     return prop;
 }
 
-bool vmm_disabled_by_env() {
-    const char* v = std::getenv("BASALT_DISABLE_VMM");
-    return v != nullptr && v[0] != '\0' && std::strcmp(v, "0") != 0;
+// gpu::hip_vmm_allowed on this process's runtime, decided (and said) once.
+bool vmm_allowed() {
+    static const bool allowed = [] {
+        int version = 0;
+        if (hipRuntimeGetVersion(&version) != hipSuccess) {
+            (void) hipGetLastError();
+            version = 0;
+        }
+        const char* env = std::getenv("BASALT_DISABLE_VMM");
+        const bool windows = basalt::platform::is_windows();
+        const bool ok = basalt::gpu::hip_vmm_allowed(windows, env, version);
+        if (!ok && !windows && (env == nullptr || env[0] == '\0'))
+            basalt::log::warn("basalt memory", "HIP runtime %d.%d: virtual memory is off, a GPU write to a new mapping can fault "
+                              "before HIP 7.14 (ROCm 10); flat allocations instead (BASALT_DISABLE_VMM=0 uses it anyway)",
+                              version / 10000000, version / 100000 % 100);
+        return ok;
+    }();
+    return allowed;
 }
 
 uint64_t granularity_for(int dev) {
@@ -158,22 +173,9 @@ bool probe_vmm_write_access(int dev) {
 
 }  // namespace
 
-bool supported() {
-    if (basalt::platform::is_windows() || vmm_disabled_by_env()) {
-        // WDDM HIP drivers can report VMM support while failing or stalling on virtual address
-        // reservation/mapping during KV growth; route callers to flat hipMalloc allocations on Windows
-        // or when BASALT_DISABLE_VMM is set.
-        return false;
-    }
-    return probe_vmm_write_access(current_device());
-}
+bool supported() { return vmm_allowed() && probe_vmm_write_access(current_device()); }
 
-uint64_t granularity() {
-    if (basalt::platform::is_windows() || vmm_disabled_by_env()) {
-        return 0;
-    }
-    return granularity_for(current_device());
-}
+uint64_t granularity() { return vmm_allowed() ? granularity_for(current_device()) : 0; }
 
 uint64_t host_granularity() { return 0; }
 bool host_mappable(int /*dev*/) { return false; }

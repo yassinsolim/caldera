@@ -87,6 +87,8 @@ Run the server and open `http://127.0.0.1:8080`:
 
 > **RDNA 2 (`gfx1030`, RX 6000) on Linux ROCm:** If weight loading or prompt processing stalls waiting on HIP transfers, launch with `HSA_ENABLE_SDMA=0` to avoid a ROCm SDMA ring hang on `gfx1030`. For long-running `serve`/multi-stream workloads, use `GPU_MAX_HW_QUEUES=1` (not just `2`): cross-queue HIP event handoffs can stall intermittently, and Caldera defaults to `1` on `gfx103*` when the variable is unset. Caldera also defaults `GPU_PINNED_MIN_XFER_SIZE=1048576` on `gfx103*` when the variable is unset, so large pageable host-to-device copies use pinned staging buffers instead of KFD userptr mappings that host memory reclaim can suspend. If workloads still hit intermittent idle-queue stalls with `gpu_busy_percent=0` (lost doorbell across GFXOFF transitions), also disable GFXOFF on the card (e.g. writing a 4-byte `0` to `/sys/kernel/debug/dri/<pci-addr>/amdgpu_gfxoff` or setting `amdgpu.ppfeaturemask` without GFXOFF; see #83).
 
+> **ROCm 7.x on Linux:** HIP runtimes before 7.14 do not wait for the page-table update of a virtual memory map, and a GPU write to the new range can fault (`hipErrorIllegalAddress`). Caldera allocates flat memory on them, so a KV pool takes its full size at the start, and Inkling 2, whose pool needs virtual memory, does not load. `BASALT_DISABLE_VMM=0` uses virtual memory there anyway; ROCm 10 (HIP 7.15 and later) uses it by default.
+
 ### Windows (AMD HIP SDK)
 
 ```powershell
