@@ -6,6 +6,7 @@
 #include "basalt_version.h"
 #include "basalt/core/model_file.hpp"
 #if defined(BASALT_BACKEND_HIP)
+#include "basalt/gpu/hip_policy.hpp"
 #include "basalt/gpu/runtime.hpp"
 #endif
 #include "basalt/log.hpp"
@@ -109,6 +110,13 @@ void pack_tokens(const model::ModelAdapter& adapter, CommonOptions& o) {
 }
 
 #if defined(BASALT_BACKEND_HIP)
+// Read at the first HIP call, so set before it (gpu::hip_resource_cache_default).
+void default_resource_cache() {
+    const char* set = std::getenv("GPU_RESOURCE_CACHE_SIZE");
+    if (const char* mib = basalt::gpu::hip_resource_cache_default(basalt::platform::is_windows(), set))
+        basalt::platform::set_env("GPU_RESOURCE_CACHE_SIZE", mib);
+}
+
 // GPU_MAX_HW_QUEUES and GPU_PINNED_MIN_XFER_SIZE are read at the first HIP runtime initialization - the same call
 // that first reveals the device arch - so setting them after querying a gfx103 device is too late. On Linux gfx103,
 // default each unset variable and re-exec once (the markers stop the second process looping) so the new process reads
@@ -194,6 +202,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     }
     if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return serve_subcommand(argc, argv);
 #if defined(BASALT_BACKEND_HIP)
+    default_resource_cache();
     maybe_reexec_with_gfx103_defaults(argc, argv);
 #endif
     basalt::platform::install_crash_handler();

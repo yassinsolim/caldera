@@ -99,6 +99,8 @@ cmake --build build --target basalt basalt-bench basalt-device
 
 > **Windows HIP SDK 7.2.3:** If a source-built `basalt.exe` fails at startup with `hipMalloc` `0xC0000005` or `Couldn't create blit kernels!` (tracked upstream in `ROCm/TheRock#10710`), copy or run `basalt.exe` from inside `%HIP_PATH%\bin`.
 
+> **Process commit on Windows:** The HIP runtime keeps freed GPU memory for reuse, up to an eighth of the card's, and Windows counts it as the process's commit. Caldera sets `GPU_RESOURCE_CACHE_SIZE=256` (MiB) when the variable is unset, so that the buffers of a long prompt are given back after it; set the variable to choose another limit.
+
 See [docs/building.md](docs/building.md) and [docs/running.md](docs/running.md) for full build flags, CLI options, and API usage.
 
 ## Models

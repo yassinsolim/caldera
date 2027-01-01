@@ -21,4 +21,13 @@ inline bool hip_vmm_allowed(bool windows, const char* disable_env, int runtime_v
     return runtime_version >= kHipVmmWaitsForMap;
 }
 
+/// The GPU_RESOURCE_CACHE_SIZE (MiB) the engine sets for the HIP runtime, null to leave it alone: on Windows, unless the
+/// user `set` one.  The Windows runtime keeps freed device blocks for reuse, up to an eighth of the card's memory by
+/// default, and WDDM goes on charging them to the process's commit: the buffers a prompt read frees (0.5 to 3 GiB, a new
+/// size for each chunk length) stayed there.  A block as large as the limit is never kept, so this one still serves the
+/// small blocks and gives those buffers back.
+inline const char* hip_resource_cache_default(bool windows, const char* set) {
+    return windows && set == nullptr ? "256" : nullptr;
+}
+
 }  // namespace basalt::gpu
