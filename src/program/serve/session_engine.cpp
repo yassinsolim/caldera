@@ -1063,7 +1063,8 @@ public:
         return b >= 0 ? bs[(size_t) b].park_noted == bs[(size_t) b].idle_busy : solo_park_noted == solo_idle_busy;
     }
     /// Idle conversation `b` (a batch slot, -1: the solo session's) out of VRAM and its cells back to the pool: into the RAM
-    /// tier outside its budget when RAM admits its capture (ConversationCache::put_slot), else kept only where the disk tier
+    /// tier outside its budget when RAM admits its capture (ConversationCache::put_slot; not when the RAM tier is off and
+    /// the disk tier takes it from the session: conversation_image_in_ram), else kept only where the disk tier
     /// holds it, else dropped (a running request needs the room more than an idle one). A yield (`yield`: room a request
     /// can run without - the experts', a read's buffers of its own) drops nothing: a conversation neither tier keeps stays
     /// in VRAM, as park_idle_slot keeps it, noted for its idle spell (park_refused). True when the conversation left VRAM.
@@ -1086,8 +1087,10 @@ public:
                                          basalt::platform::ram_reserve()});
         const bool keep = o.conversation_cache_min_tokens <= 0 || tokens >= o.conversation_cache_min_tokens;
         const size_t warm_credit = park_warm_credit(tokens, active_slot());
-        bool to_ram = keep && capture_admit(est - std::min(est, warm_credit) + park_prefault_inflight_bytes(), floor);
-        if (keep && !to_ram) {
+        const bool disk_streams = disk.enabled() && tokens >= disk_min_floor() && session().streams_cells();
+        const bool image_in_ram = keep && basalt::core::conversation_image_in_ram(conversations->enabled(), disk_streams);
+        bool to_ram = image_in_ram && capture_admit(est - std::min(est, warm_credit) + park_prefault_inflight_bytes(), floor);
+        if (image_in_ram && !to_ram) {
             shed_park_pool();
             to_ram = capture_admit_shedding(est + park_prefault_inflight_bytes(), floor);
         }
@@ -1114,7 +1117,7 @@ public:
                 to_ram = false;
             }
         }
-        // RAM short and not on disk yet: written straight to the disk tier. A session that streams its cells writes it from
+        // No image in RAM and not on disk yet: written straight to the disk tier. A session that streams its cells writes it from
         // the session; any other captures its image, held only until the writer has it. Either needs only the RAM guard's
         // floor, not the RAM tier's.
         const uint64_t guard = std::max<uint64_t>(guard_floor, basalt::platform::ram_reserve());
@@ -1144,8 +1147,9 @@ public:
             const double since = b >= 0 ? bs[(size_t) b].idle_busy : solo_idle_busy;
             if (noted != since)
                 basalt::log::info("basalt serve", "KV pool: %s's idle conversation of %lld tokens stays in VRAM: neither RAM (%zu MiB "
-                                  "above the %llu MiB floor) nor the disk tier keeps it; %s", who.c_str(), (long long) tokens,
-                                  est >> 20, (unsigned long long) (floor >> 20), sessions_[0]->kv_pool_line().c_str());
+                                  "above the %llu MiB floor%s) nor the disk tier keeps it; %s", who.c_str(), (long long) tokens,
+                                  est >> 20, (unsigned long long) (floor >> 20), image_in_ram ? "" : ", its tier off",
+                                  sessions_[0]->kv_pool_line().c_str());
             noted = since;
             return false;
         }
@@ -1163,7 +1167,8 @@ public:
                                   (double) bytes / 1048576.0, (unsigned long long) (conversations->locked_bytes() >> 20));
         else if (written) std::snprintf(where, sizeof where, "to disk from the session");
         else if (to_disk) std::snprintf(where, sizeof where, "to disk (%.0f MiB)", (double) bytes / 1048576.0);
-        else std::snprintf(where, sizeof where, "%s", on_disk ? "kept on disk only" : keep ? "dropped (RAM below its floor)" : "dropped (below the token minimum)");
+        else std::snprintf(where, sizeof where, "%s", on_disk ? "kept on disk only" : !keep ? "dropped (below the token minimum)"
+                           : image_in_ram ? "dropped (RAM below its floor)" : "dropped (the disk tier did not take it)");
         basalt::log::info("basalt serve", "KV pool: %s's idle conversation of %lld tokens left VRAM %s in %.0f ms; %s", who.c_str(),
                           (long long) tokens, where, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                           sessions_[0]->kv_pool_line().c_str());

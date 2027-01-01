@@ -60,6 +60,9 @@ int main() {
     constexpr uint64_t avail = 10ull << 30, park = 8ull << 30, floor = 2ull << 30;
     check(conversation_memory_admit(avail, park, floor), "fixed numbers admit park plus floor");
     check(!conversation_memory_admit(avail - 1, park, floor), "the same numbers reject one byte lower");
+    check(!conversation_image_in_ram(false, true), "no RAM tier: what the disk tier streams has no image in RAM");
+    check(conversation_image_in_ram(false, false), "no RAM tier and no streaming: the image keeps the conversation");
+    check(conversation_image_in_ram(true, true), "the RAM tier comes before the disk tier");
     {   // the verdict names the check that failed, with the numbers that decided
         constexpr uint64_t MiB = 1ull << 20;
         const Admission none = conversation_admission(true, 4096 * MiB, {}, 100 * MiB, 4096 * MiB);

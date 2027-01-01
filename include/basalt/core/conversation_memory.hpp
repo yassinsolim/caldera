@@ -18,6 +18,11 @@ inline bool conversation_memory_admit(std::optional<uint64_t> available,
     return available && *available >= floor && allocation <= *available - floor;
 }
 
+/// Whether an idle conversation leaving VRAM may be held in RAM as a whole image. With the RAM tier off
+/// (--conversation-cache-mib 0) one the disk tier takes straight from the session is not; any other still is, rather
+/// than lost.
+inline bool conversation_image_in_ram(bool ram_tier, bool disk_streams) { return ram_tier || !disk_streams; }
+
 /// Which check refused a capture of `need` bytes, with the host RAM available when it was judged.
 enum class AdmitCheck { Admitted, NoTelemetry, BelowGuard, Short };
 
