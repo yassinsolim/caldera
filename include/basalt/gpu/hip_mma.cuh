@@ -208,7 +208,9 @@ __device__ __forceinline__ void wmma_unpack_f32_m16n8_gfx11(
         const float x1 = __shfl(v_lo, l1, 32);
         const float x2 = __shfl(v_hi, l0, 32);
         const float x3 = __shfl(v_hi, l1, 32);
-        if (r_idx == r) { s0 = x0; s1 = x1; s2 = x2; s3 = x3; }
+        // No branch here: on gfx1100 (HIP 7.2, Windows) an exec-masked copy between the shuffles yields wrong values.
+        const bool mine = r_idx == r;
+        s0 = mine ? x0 : s0; s1 = mine ? x1 : s1; s2 = mine ? x2 : s2; s3 = mine ? x3 : s3;
     }
     d0 += s0; d1 += s1; d2 += s2; d3 += s3;
 }
@@ -238,10 +240,10 @@ __device__ __forceinline__ void wmma_unpack_f32_m16n16_gfx11(
         const float y1 = __shfl(v_lo, l1 + 8, 32);
         const float y2 = __shfl(v_hi, l0 + 8, 32);
         const float y3 = __shfl(v_hi, l1 + 8, 32);
-        if (r_idx == r) {
-            s0 = x0; s1 = x1; s2 = x2; s3 = x3;
-            t0 = y0; t1 = y1; t2 = y2; t3 = y3;
-        }
+        // No branch here: on gfx1100 (HIP 7.2, Windows) an exec-masked copy between the shuffles yields wrong values.
+        const bool mine = r_idx == r;
+        s0 = mine ? x0 : s0; s1 = mine ? x1 : s1; s2 = mine ? x2 : s2; s3 = mine ? x3 : s3;
+        t0 = mine ? y0 : t0; t1 = mine ? y1 : t1; t2 = mine ? y2 : t2; t3 = mine ? y3 : t3;
     }
     d0_0 += s0; d1_0 += s1; d2_0 += s2; d3_0 += s3;
     d0_1 += t0; d1_1 += t1; d2_1 += t2; d3_1 += t3;
@@ -287,7 +289,9 @@ __device__ __forceinline__ void wmma_unpack_i32_m16n8_gfx11(
         const int x1 = __shfl(v_lo, l1, 32);
         const int x2 = __shfl(v_hi, l0, 32);
         const int x3 = __shfl(v_hi, l1, 32);
-        if (r_idx == r) { s0 = x0; s1 = x1; s2 = x2; s3 = x3; }
+        // No branch here: on gfx1100 (HIP 7.2, Windows) an exec-masked copy between the shuffles yields wrong values.
+        const bool mine = r_idx == r;
+        s0 = mine ? x0 : s0; s1 = mine ? x1 : s1; s2 = mine ? x2 : s2; s3 = mine ? x3 : s3;
     }
     d0 += s0; d1 += s1; d2 += s2; d3 += s3;
 }
