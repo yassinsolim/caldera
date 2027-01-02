@@ -93,6 +93,8 @@ struct Prefill::Impl {
     void* act_i8 = nullptr;                  // the int8 image of a product's activations
     float* H = nullptr;
     int32_t *ids_identity = nullptr, *bounds_dev = nullptr;
+    uint8_t* sp_scr = nullptr;              // gfx11 short-prompt NVFP4 grouped scratch + q8_1 activations + table
+    int32_t *sp_host = nullptr, *sp_dev = nullptr;   // mapped host table of expert addresses for short-prompt NVFP4
     uint8_t *grp_gu = nullptr, *grp_d = nullptr;
     std::vector<int32_t> bounds_host;
     std::unique_ptr<mmq::Context> mmq_ctx;

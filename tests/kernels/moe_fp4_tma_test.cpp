@@ -587,7 +587,7 @@ int main(int argc, char** argv) {
     fp4::warm();
 
     std::mt19937 rng(5);
-    const int TR = 16739;
+    const int TR = bench && argc > 2 ? std::max(64, std::atoi(argv[2])) : 16739;   // --bench [tokens]
     const Routing read = read_routing(TR, rng);
     const std::vector<float> xr = make_tokens(TR, rng);
     Dev dxr(xr.size() * 4);

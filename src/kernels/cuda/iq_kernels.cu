@@ -4163,6 +4163,8 @@ void gated_mlp_clamped(const NativeExpertLayout& L, float swiglu_limit, const vo
     grouped_impl<Act::Clamp>(L, ptr, start, ng, dst, tok, 1, n_tok, x_q8_1, scratch, out, stream, 0, swiglu_limit);
 }
 
+#include "nvfp4_short_prefill.cuh"
+
 #endif  // IQ_DEV_ONLY
 
 }  // namespace basalt::kernels

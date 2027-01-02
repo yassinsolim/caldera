@@ -39,6 +39,9 @@ struct Alloc {
 
 constexpr int64_t GEMM_SCRATCH = 32ll << 20;        // FP16 elements for the largest dequantized dense weight
 constexpr size_t GEMM_WS = 32u << 20;               // cuBLAS workspace
+// Up to this many tokens on gfx11, NVFP4 experts run in nvfp4_short_prefill_experts instead of 64/128-row tiles.
+int64_t short_prefill_max();
+size_t short_prefill_scratch(size_t T);
 
 // Which layers' experts go through MMQ (both weight types covered; the Q2_0 pack always - its blob
 // is converted to GGUF Q2_0 blocks on the gather), whether any layer keeps the FP16 path (IQ1_M), and the largest

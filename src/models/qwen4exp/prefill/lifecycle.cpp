@@ -52,6 +52,7 @@ void Prefill::release() {
         impl_->ple_emb_host[b] = nullptr;
     }
     if (impl_->copy) { cudaStreamDestroy(impl_->copy); impl_->copy = nullptr; }
+    if (impl_->sp_host) { cudaFreeHost(impl_->sp_host); impl_->sp_host = impl_->sp_dev = nullptr; }
     if (impl_->grp_host) { cudaFreeHost(impl_->grp_host); impl_->grp_host = impl_->grp_dev = nullptr; }
     if (impl_->cpu_x) { cudaFreeHost(impl_->cpu_x); impl_->cpu_x = nullptr; impl_->cpu_x_n = 0; }
     if (impl_->cpu_rows) { cudaFreeHost(impl_->cpu_rows); impl_->cpu_rows = nullptr; impl_->cpu_rows_n = 0; }
@@ -156,6 +157,17 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
             ok = false;
         if (!m.ple_go && cudaEventCreateWithFlags(&m.ple_go, cudaEventDisableTiming) != cudaSuccess) ok = false;
         m.ple_rows[b].resize(T * basalt::kernels::PLE_N_HEADS);
+    }
+    if (short_prefill_max() > 0 && m.sp_host == nullptr && !g.dense()) {   // per layer: expert addresses + group counts
+        void *h = nullptr, *d = nullptr;
+        if (cudaHostAlloc(&h, (size_t) (g.n_layers * g.n_expert) * 12, cudaHostAllocMapped) == cudaSuccess &&
+            cudaHostGetDevicePointer(&d, h, 0) == cudaSuccess) {
+            m.sp_host = (int32_t*) h;
+            m.sp_dev = (int32_t*) d;
+        } else {
+            if (h) cudaFreeHost(h);
+            cudaGetLastError();
+        }
     }
     if (m.guess_host == nullptr) {   // the routing guess of a chunk below stream_all_min(), outside the loan
         const int64_t rows = std::min<int64_t>(chunk, stream_all_min() - 1) * K;

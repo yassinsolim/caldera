@@ -49,6 +49,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute(size_t j, const uint8_t* blob_
         return false;
     }
     if (mx8_l) return compute_mx8(j, blob_dev, slot);
+    if (sp_l) return compute_sp(j, blob_dev, slot);
     if (fp4_l) return compute_fp4(j, blob_dev, slot);
     if (use_mmq) return compute_mmq(j, blob_dev, slot);
     return compute_fp16(j, blob_dev, slot);

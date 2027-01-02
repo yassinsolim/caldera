@@ -109,6 +109,12 @@ struct Prefill::Run::Chunk::Experts {
     // MXFP8 experts: the FP8 block-scaled tensor cores at every chunk size, read in place from the blobs
     // (expert_mx8.cpp); the streamed walk's layers grouped on the GPU with no host sync, like the flat NVFP4 path
     const bool mx8_l = mmq_plan().mx8_any && mmq_plan().mx8[(size_t) l];
+    // gfx11 short-prompt NVFP4 experts: run all experts per group in 4-row-per-wave grouped kernels instead of
+    // nearly empty 64/128-row WMMA tiles.
+    const bool sp_l = use_mmq && lay.native && mmq_gt == GGML_TYPE_NVFP4 && mmq_dt == GGML_TYPE_NVFP4 &&
+                      mmq_ut == GGML_TYPE_NVFP4 && lay.fmt[(size_t) l].tail != 0 && !stream_all && !ppc &&
+                      T >= FP4_MIN_TOKENS && T <= short_prefill_max() && T <= m.T && m.sp_scr != nullptr &&
+                      m.sp_host != nullptr;
     const bool mx8_flat_l = mx8_l && stream_all && !ppc && fused::built();
     bool peer_now = false;                // multi-GPU: the peer computed rows of this layer (MMQ path only)
     // CPU share: this layer's CPU experts (rows [T * K - rows_cpu, T * K) of Dm) run on a thread that
@@ -132,6 +138,8 @@ struct Prefill::Run::Chunk::Experts::Group {
     const uint8_t* other_card(int32_t e);
     bool stage_one(size_t j);
     void fp4_flush();
+    void sp_flush(size_t j1);
+    bool compute_sp(size_t j, const uint8_t* blob_dev, int slot);
     void mx8_flush();
     void flush();
     bool compute(size_t j, const uint8_t* blob_dev, int slot);
@@ -205,6 +213,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     decltype(Experts::mmq_ut)& mmq_ut = experts.mmq_ut;
     decltype(Experts::fp4_l)& fp4_l = experts.fp4_l;
     decltype(Experts::mx8_l)& mx8_l = experts.mx8_l;
+    decltype(Experts::sp_l)& sp_l = experts.sp_l;
     decltype(Experts::fused_nat)& fused_nat = experts.fused_nat;
     decltype(Experts::fused_l)& fused_l = experts.fused_l;
     decltype(Experts::peer_now)& peer_now = experts.peer_now;
@@ -251,6 +260,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     // the FP4 (and MXFP8) path's open group: its experts' blobs (read in place until the down product is done)
     const uint8_t* fp4_blob[MMQ_GROUP];
     size_t fp4_j0 = 0;
+    size_t sp_j0 = 0;
     int fp4_n = 0;
 };
 

@@ -3570,6 +3570,12 @@ if(BUILD_TESTING)
     target_link_libraries(shared_expert_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
     basalt_gpu_test(NAME shared_expert_parity COMMAND shared_expert_parity)
 
+    add_executable(nvfp4_short_prefill_parity tests/models/qwen4exp/kernels/nvfp4_short_prefill_parity.cpp)
+    target_include_directories(nvfp4_short_prefill_parity PRIVATE ${_gpu_include_directories})
+    target_link_libraries(nvfp4_short_prefill_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+    basalt_gpu_test(NAME nvfp4_short_prefill_parity COMMAND nvfp4_short_prefill_parity)
+    set_tests_properties(nvfp4_short_prefill_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
     add_executable(dec_moe_parity tests/models/qwen4exp/kernels/dec_moe_parity.cpp)
     target_include_directories(dec_moe_parity PRIVATE ${_gpu_include_directories})
     target_link_libraries(dec_moe_parity PRIVATE model_qwen4exp_kernels artifact ggml_quants ${_gpu_runtime_target})

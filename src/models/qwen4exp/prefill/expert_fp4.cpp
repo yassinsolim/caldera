@@ -6,7 +6,10 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
+#include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/log.hpp"
+#include <cstring>
 #include <algorithm>
 
 namespace basalt::prefill {
@@ -110,6 +113,46 @@ void Prefill::Run::Chunk::Experts::Group::fp4_flush() {
         gg_nslots = 0;
     }
     fp4_n = 0;
+}
+
+// Short-prompt gfx11 NVFP4 experts [sp_j0, j1) in 4-row-per-wave grouped launches: each weight row is read once for
+// all tokens routed to that expert.
+void Prefill::Run::Chunk::Experts::Group::sp_flush(size_t j1) {
+    const int ne = (int) m.g->n_expert, n = (int) (j1 - sp_j0);
+    if (n <= 0) return;
+    if (gg_nslots > 0) cudaStreamWaitEvent(m.cs, m.copied[gg_slots[gg_nslots - 1]], 0);
+    uint8_t* xq = m.sp_scr + al256(basalt::kernels::native_expert_scratch_bytes(m.T * K, FF));
+    uint8_t* tab = xq + al256((size_t) m.T * (size_t) (N / 32) * 36);
+    int32_t* cnt = (int32_t*) (tab + al256((size_t) ne * 8));
+    const size_t at = (size_t) l * ne * 3;
+    m.sp_host[at + 2 * ne + sp_j0] = n;
+    copy_i32((int32_t*) tab + 2 * sp_j0, m.sp_dev + at + 2 * sp_j0, 2 * n, m.cs);
+    copy_i32(cnt, m.sp_dev + at + 2 * ne + sp_j0, 1, m.cs);
+    const auto& f = lay.fmt[(size_t) l];
+    const auto L = basalt::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
+    const int64_t r0 = m.bounds_host[sp_j0];
+    if (basalt::kernels::nvfp4_short_prefill_ok(L))
+        basalt::kernels::nvfp4_short_prefill_experts(L, (const unsigned long long*) tab + sp_j0, m.bounds_dev + sp_j0, n,
+                                                     m.src_dev, r0, m.bounds_host[j1] - r0, T * K, xq, m.sp_scr, m.Dm,
+                                                     m.cs);
+    else
+        basalt::kernels::native_expert_grouped(L, (const unsigned long long*) tab + sp_j0, m.bounds_dev + sp_j0, cnt,
+                                               m.ids_identity, m.src_dev, n, T * K, xq, m.sp_scr, m.Dm, m.cs, n);
+    if (gg_nslots > 0) {
+        const int rel_slot = gg_slots[gg_nslots - 1];
+        cudaEventRecord(m.used[rel_slot], m.cs);
+        for (int i = 0; i < gg_nslots; ++i) m.used_of[gg_slots[i]] = rel_slot;
+        gg_nslots = 0;
+    }
+    sp_j0 = j1;
+}
+
+bool Prefill::Run::Chunk::Experts::Group::compute_sp(size_t j, const uint8_t* blob_dev, int slot) {
+    const unsigned long long p = (unsigned long long) (uintptr_t) blob_dev;
+    std::memcpy(m.sp_host + (size_t) l * m.g->n_expert * 3 + 2 * j, &p, 8);
+    if (slot >= 0) gg_slots[gg_nslots++] = slot;
+    if (gg_nslots == MMQ_GROUP || j + 1 == order.size()) sp_flush(j + 1);
+    return true;
 }
 
 bool Prefill::Run::Chunk::Experts::Group::compute_fp4(size_t j, const uint8_t* blob_dev, int slot) {

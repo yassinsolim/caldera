@@ -9,6 +9,7 @@
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cstring>
@@ -22,7 +23,7 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
         if (mx8_l) {   // the activations as MXFP8, once per token: the gate/up product reads a row's token
             const Mx8Ptrs xp = mx8_ptrs(m.Xq, m.H, m.Hq, m.GU, m.T);
             mxfp8::quantize_tokens(m.mixed32(T, m.cs), T, N, N, xp.xa, m.cs);
-        } else if (!fp4_l) {
+        } else if (!fp4_l && !sp_l) {
             mmq::quantize(m.mixed32(T, m.cs), m.src_dev, m.Xq, mmq_gt, N, N, T * K, m.cs);
         }
         // each group's rows: absolute bounds (gate/up reads the layer's rows), relative ones (down
@@ -43,7 +44,11 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
             cudaMemcpyAsync(m.bounds_dev, m.bounds_host.data(), m.bounds_host.size() * 4,
                             cudaMemcpyHostToDevice, m.cs);
         }
-        if (fp4_l) {   // the activations as FP4, once per token: the gate/up product reads a row's token
+        if (sp_l) {
+            basalt::kernels::quantize_q8_1_rows(m.mixed32(T, m.cs), T, N,
+                                                m.sp_scr + al256(basalt::kernels::native_expert_scratch_bytes(m.T * K, FF)),
+                                                m.cs);
+        } else if (fp4_l) {   // the activations as FP4, once per token: the gate/up product reads a row's token
             const Fp4Ptrs fp = fp4_ptrs(m.Xq, m.Hq, m.T, m.g->n_expert);
             if (m.mixed32_ok) fp4::quantize_tokens(m.mixed, T, N, N, fp.a4x, fp.gsx, m.cs);
             else fp4::quantize_tokens_f16(m.mixed_h, T, N, N, fp.a4x, fp.gsx, m.cs);
@@ -87,6 +92,7 @@ void Prefill::Run::Chunk::Experts::Group::prepare_products() {
 
 void Prefill::Run::Chunk::Experts::Group::flush() {
     if (mx8_l) { mx8_flush(); return; }
+    if (sp_l) return;   // compute_sp flushes its own groups
     if (fp4_l) { fp4_flush(); return; }
     if (gg.n <= gg.first) return;
     const auto& f = lay.fmt[(size_t) l];

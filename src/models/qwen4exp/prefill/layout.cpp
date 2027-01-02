@@ -1,5 +1,9 @@
 #include "state.hpp"
 #include "layout.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
+#if defined(BASALT_BACKEND_HIP)
+#include "basalt/gpu/gfx11_wmma.hpp"
+#endif
 #include "basalt/prefill/i8_gemm.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -392,6 +396,22 @@ int default_dq_slots() {
     return 8;
 }
 
+namespace detail {
+int64_t short_prefill_max() {
+#if defined(BASALT_BACKEND_HIP)
+    return basalt::gpu::has_gfx11_wmma() ? 1024 : 0;
+#else
+    return 0;
+#endif
+}
+
+size_t short_prefill_scratch(size_t T) {
+    if (short_prefill_max() <= 0 || (int64_t) T > short_prefill_max() || !fp4_every_layer()) return 0;
+    return al256(basalt::kernels::native_expert_scratch_bytes((int64_t) (T * K), FF)) +
+           al256(T * (size_t) (N / 32) * 36) + al256((size_t) NE * 8) + 256;
+}
+}  // namespace detail
+
 bool Prefill::carve(size_t T, void* alloc) {
     Impl& m = *impl_;
     Alloc& o = *static_cast<Alloc*>(alloc);
@@ -506,6 +526,8 @@ bool Prefill::carve(size_t T, void* alloc) {
     if (mmq_plan().any || mmq_plan().mx8_any) {
         const MmqPlan& mp = mmq_plan();
         m.ids_identity = o.take<int32_t>(T * K, ok);
+        const size_t sp_b = short_prefill_scratch(T);
+        m.sp_scr = sp_b > 0 ? o.take<uint8_t>(sp_b, ok) : nullptr;
         m.bounds_dev = o.take<int32_t>((size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2)), ok);
         m.grp_gu = o.take<uint8_t>(MMQ_GROUP * mp.gu_max + MMQ_TAIL, ok);
         m.grp_d = o.take<uint8_t>(MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES, ok);
@@ -602,6 +624,7 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     if (mmq_plan().any || mmq_plan().mx8_any) {
         const MmqPlan& mp = mmq_plan();
         o.take<int32_t>(T * K, ok);
+        if (const size_t sp_b = short_prefill_scratch(T); sp_b > 0) o.take<uint8_t>(sp_b, ok);
         o.take<int32_t>((size_t) (2 * (g.n_expert + g.n_expert / MMQ_GROUP + 2)), ok);
         o.take<uint8_t>(MMQ_GROUP * mp.gu_max + MMQ_TAIL, ok);
         o.take<uint8_t>(MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES, ok);
