@@ -1337,7 +1337,7 @@ void launch_sk(int tiles, const void* w0, float* y0, int n0, const void* w1, flo
                 arch_major[dev] = -1;
             }
         }
-        if (dev >= 0 && dev < 64 && arch_major[dev] == 11 && sm_count[dev] > 0 && sm_count[dev] <= 32 && T >= 2 && n0 % 16 == 0 && n1 % 16 == 0) {
+        if (dev >= 0 && dev < 64 && arch_major[dev] == 11 && ((sm_count[dev] > 0 && sm_count[dev] <= 32) || T >= (CH == 4 ? 3 : 4)) && n0 % 16 == 0 && n1 % 16 == 0) {
             launch_pdl(dense_sk_wmma_gfx11_kernel<T, CH>, dim3((unsigned) ((n0 + n1) / 16), (unsigned) tiles),
                        dim3(256u), (size_t) 0, s,
                        (const uint8_t*) w0, y0, n0, (const uint8_t*) w1, y1, n1, (const uint8_t*) x);

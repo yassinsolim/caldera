@@ -99,6 +99,7 @@ struct Verifier::WindowRecorder {
     bool sh_read = false;   // the FFN read gave the shared expert its gate and q8_1 rows; post's combine gates it
     kernels::DmRouteArgs glue_ring;   // the ring's work for post's gate/up launch
 
+    kernels::WindowSharedExpert win_sh;   // n_tok > 0: the layer's shared expert runs inside post's grouped launches
     bool fuse_head_gr = false;
 };
 

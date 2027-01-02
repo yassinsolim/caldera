@@ -340,14 +340,18 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // eliminating the separate native_quantize_q8_1 launch inside shared_expert_multi.
 #if defined(BASALT_BACKEND_HIP)
     const bool ffn_hc_q8 = dec_hc && read_q8 && !router_hc && !sh_fork && !g.dense();
+    // up to 8 rows: the read writes the q8_1 rows that both the shared expert and the grouped experts take (nat_xq_)
+    const auto& el_q8 = basalt::kernels::cpu::expert_layout();
+    const bool ffn_hc_q8_n = ffn_hc_q8 && !dm && n <= 8 && v_.nat_xq_ != nullptr && v_.tile_type(l) == 0 && N % 32 == 0 &&
+                             el_q8.native && el_q8.fmt[(size_t) l].gu_act != basalt::kernels::cpu::kNativeActF32;
 #else
-    constexpr bool ffn_hc_q8 = false;
+    constexpr bool ffn_hc_q8 = false, ffn_hc_q8_n = false;
 #endif
     {
         PdlScope ps(pdl);   // after the out projection's kernel
         if (dec_hc) {
             HcFusedArgs h = hc_args(1, true, v_.inj_, v_.inj2_);
-            if (ffn_hc_q8) h.xq = v_.xq_;
+            if (ffn_hc_q8) h.xq = ffn_hc_q8_n ? v_.nat_xq_ : v_.xq_;
             // the router's launch follows (PDL, its blocks wait for the read): its blocks start with the read
             if (pdl && !router_hc && router_multi && !g.dense()) h.next_early = true;
             if (router_hc) {
@@ -397,7 +401,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                          ((uintptr_t) w_gi->data & 3u) == 0 && w_sg && w_su && w_sd &&
                          !(n == 1 && native_shexp_q6k_ok(w_sg->native_type, w_su->native_type, w_sd->native_type,
                                                          (int) N, (int) g.n_ff));
-    bool nat_q8_done = false;
+    bool nat_q8_done = ffn_hc_q8_n;
     if (routed) {
     } else if (router_multi) {
         try {
@@ -430,7 +434,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 pa.plan = v_.plan_; pa.capx = (long long) v_.max_t_ * K; pa.plan_err = v_.m_plan_err_;
                 pa.tally = v_.tally_ != nullptr ? v_.tally_ + l * g.n_expert : nullptr;
 #if defined(BASALT_BACKEND_HIP)
-                if (n == 1 && !dm && v_.tile_type(l) == 0 && (N % 32 == 0) &&
+                if (n == 1 && !nat_q8_done && !dm && v_.tile_type(l) == 0 && (N % 32 == 0) &&
                     basalt::kernels::cpu::expert_layout().native &&
                     basalt::kernels::cpu::expert_layout().fmt[(size_t) l].gu_act != basalt::kernels::cpu::kNativeActF32) {
                     pa.q8_x = xm;
@@ -549,16 +553,33 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         nsw.gate_type = wsg->native_type; nsw.gate_data = wsg->native_data;
         nsw.up_type = wsu->native_type; nsw.up_data = wsu->native_data;
         nsw.down_type = wsd->native_type; nsw.down_data = wsd->native_data;
-        if (!sh_fork && nat_q8_done && sh_pair && wsd->native_type == basalt::kernels::kNativeI8Row) {
-            nsw.q8_1 = v_.nat_xq_;
+        if (ffn_hc_q8_n || (!sh_fork && nat_q8_done && sh_pair && wsd->native_type == basalt::kernels::kNativeI8Row)) {
+            nsw.q8_1 = v_.nat_xq_;   // the routed experts read these rows after the shared expert
             nsw.x_q8_ready = true;
+            nsw.hidden_q8 = v_.xq_;
         } else if (ffn_hc_q8) {
             nsw.q8_1 = v_.xq_;
             nsw.x_q8_ready = true;
         } else {
             nsw.q8_1 = sh_fork ? v_.sh_xq_ : v_.xq_;
         }
-        {
+        win_sh = {};
+#if defined(BASALT_BACKEND_HIP)
+        // the shared expert inside the grouped experts' launches (post)
+        if (ffn_hc_q8_n && !sh_read && sh_pair && v_.ar_on() && wsg->native_type == kNativeI8Row &&
+            wsu->native_type == kNativeI8Row && wsd->native_type == kNativeI8Row) {
+            const auto& f = el_q8.fmt[(size_t) l];
+            WindowSharedExpert k;
+            k.w_gate = wsg->native_data; k.w_up = wsu->native_data; k.w_down = wsd->native_data;
+            k.gate = v_.sh_gate_; k.up = v_.sh_up_; k.g = v_.sh_g_; k.hq = v_.xq_; k.out = v_.shared_;
+            k.k = (int) K; k.weights = v_.w_;
+            if (n >= 3) k.sum = v_.bo_;   // narrower: the next layer's first read forms it
+            k.n_tok = n; k.n_embd = (int) N; k.n_ff = (int) g.n_ff;
+            if (native_window_moe_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type), k, (int64_t) n * K))
+                win_sh = k;
+        }
+#endif
+        if (win_sh.n_tok == 0) {
         try {
             PdlScope psh(false);   // the side chain's kernels follow each other
             if (sh_read)

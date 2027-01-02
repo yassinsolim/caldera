@@ -33,6 +33,7 @@ struct NativeSharedWeights {
     const void* down_data = nullptr;
     void* q8_1 = nullptr;
     bool x_q8_ready = false;
+    void* hidden_q8 = nullptr;   ///< the down input's q8_1 rows where others still read `q8_1` (null: they replace it)
 };
 
 /// Bytes of caller-owned scratch `shared_expert` needs.  **THE KERNEL ALLOCATES NOTHING**:

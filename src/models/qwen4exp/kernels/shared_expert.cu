@@ -673,7 +673,9 @@ __global__ void __launch_bounds__(128) hip_i8row_shexp_t1_kernel(
                     const int nr = nrow < n_embd ? nrow : n_embd - 1;
                     wq = hip_shexp_load16(reinterpret_cast<const uint8_t*>(w_down + (size_t) nr * 512) + 16 * lane);
                 }
-                float a = dx_d * float(v);
+                // Match the multi-row accumulator's first step before the shuffle reduction so greedy
+                // output does not depend on speculative window width.
+                float a = fmaf(dx_d, float(v), 0.0f);
                 a = __fadd_rn(a, __shfl_down_sync(0xffffffffu, a, 1));
                 a = __fadd_rn(a, __shfl_down_sync(0xffffffffu, a, 2));
                 a = __fadd_rn(a, __shfl_down_sync(0xffffffffu, a, 4));
@@ -772,8 +774,9 @@ void swiglu_down(const NativeSharedWeights& nw, const float* gate, const float* 
         native_i8row_swiglu_down(gate, up, nw.down_data, out, (int) n_ff, (int) n_embd, n_tok, stream);
         return;
     }
-    native_swiglu_quantize_q8_1(gate, up, nw.q8_1, (int) n_ff, n_tok, stream);
-    native_mmvq(nw.down_type, nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream);
+    void* hq = nw.hidden_q8 != nullptr ? nw.hidden_q8 : nw.q8_1;
+    native_swiglu_quantize_q8_1(gate, up, hq, (int) n_ff, n_tok, stream);
+    native_mmvq(nw.down_type, nw.down_data, hq, out, (int) n_ff, (int) n_embd, n_tok, stream);
 }
 }  // namespace
 
@@ -784,6 +787,7 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
         for (int t0 = 0; t0 < n_tok; t0 += kSharedMultiRows) {
             NativeSharedWeights c = nw;
             c.q8_1 = static_cast<uint8_t*>(nw.q8_1) + (size_t) t0 * (size_t) (n_embd / 32) * 36;
+            if (nw.hidden_q8) c.hidden_q8 = static_cast<uint8_t*>(nw.hidden_q8) + (size_t) t0 * (size_t) (n_embd / 32) * 36;
             shared_expert_multi(std::min(kSharedMultiRows, n_tok - t0), x + (size_t) t0 * n_embd, c, gate_inp_bf16,
                                 gate + (size_t) t0 * n_ff, up + (size_t) t0 * n_ff, g + t0, out + (size_t) t0 * n_embd, n_embd,
                                 n_ff, stream, g_ready);
@@ -844,6 +848,7 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
         for (int t0 = 0; t0 < n_tok; t0 += kSharedMultiRows) {
             NativeSharedWeights c = nw;
             c.q8_1 = static_cast<uint8_t*>(nw.q8_1) + (size_t) t0 * (size_t) (n_embd / 32) * 36;
+            if (nw.hidden_q8) c.hidden_q8 = static_cast<uint8_t*>(nw.hidden_q8) + (size_t) t0 * (size_t) (n_embd / 32) * 36;
             shared_expert_multi_rows(std::min(kSharedMultiRows, n_tok - t0), c, gate + (size_t) t0 * n_ff,
                                      up + (size_t) t0 * n_ff, out + (size_t) t0 * n_embd, n_embd, n_ff, stream, stream2, join);
         }

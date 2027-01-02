@@ -19,6 +19,7 @@
 #include "basalt/gpu/runtime.hpp"
 #if defined(__HIPCC__)
 #include "basalt/gpu/hip_mma.cuh"
+#include "basalt/gpu/gfx11_wmma.hpp"
 #elif !defined(BASALT_BACKEND_HIP)
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -4162,6 +4163,8 @@ void gated_mlp_clamped(const NativeExpertLayout& L, float swiglu_limit, const vo
     check("gated_mlp_clamped/plan");
     grouped_impl<Act::Clamp>(L, ptr, start, ng, dst, tok, 1, n_tok, x_q8_1, scratch, out, stream, 0, swiglu_limit);
 }
+
+#include "window_moe_gfx11.cuh"
 
 #endif  // IQ_DEV_ONLY
 

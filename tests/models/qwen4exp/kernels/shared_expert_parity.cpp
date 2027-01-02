@@ -15,6 +15,7 @@
 //      checked the same way - it is computed and required to differ.
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
@@ -522,6 +523,78 @@ int main(int argc, char** argv) {
             cudaFree(d_wg); cudaFree(d_wu); cudaFree(d_wd); cudaFree(d_q); cudaFree(d_x); cudaFree(d_gi);
             cudaFree(d_gate); cudaFree(d_up); cudaFree(d_g); cudaFree(d_o1); cudaFree(d_o2);
         }
+    }
+
+    // Native int8-row shared expert: T == 1 must be bitwise identical to row 0 of wider verify windows (T = 2, 4, 8)
+    // when the per-token scalar gate is precomputed (gate_inp_bf16 == nullptr).
+    {
+        std::printf("\nnative i8row shared expert, T=1 vs T=2,4,8 bitwise invariance\n");
+        const int ne = 2048, nf = 512, max_t = 8;
+        std::mt19937 r3(4242);
+        std::normal_distribution<float> gn(0.0f, 1.0f);
+        auto make_i8row = [&](int n_in, int n_out) {
+            const size_t qbytes = (size_t) n_out * n_in;
+            std::vector<uint8_t> buf(qbytes + (size_t) n_out * sizeof(float));
+            for (size_t i = 0; i < qbytes; ++i) buf[i] = (uint8_t) ((int8_t) ((int) (r3() % 255) - 127));
+            float* sc = reinterpret_cast<float*>(buf.data() + qbytes);
+            for (int r = 0; r < n_out; ++r) sc[r] = 0.002f * (1.0f + 0.5f * std::fabs(gn(r3)));
+            return buf;
+        };
+        const auto wg = make_i8row(ne, nf), wu = make_i8row(ne, nf), wd = make_i8row(nf, ne);
+        std::vector<float> x((size_t) max_t * ne), g((size_t) max_t);
+        for (int i = 0; i < ne; ++i) x[(size_t) i] = gn(r3);
+        for (int t = 1; t < max_t; ++t)
+            for (int i = 0; i < ne; ++i) x[(size_t) t * ne + i] = gn(r3);
+        for (int t = 0; t < max_t; ++t) g[(size_t) t] = 0.5f * gn(r3);
+
+        void *d_wg, *d_wu, *d_wd, *d_q;
+        float *d_x, *d_gate, *d_up, *d_g, *d_o1, *d_ot;
+        check(cudaMalloc(&d_wg, wg.size()), "i8 wg"); check(cudaMalloc(&d_wu, wu.size()), "i8 wu");
+        check(cudaMalloc(&d_wd, wd.size()), "i8 wd");
+        check(cudaMalloc(&d_q, basalt::kernels::native_q8_1_bytes(ne, max_t)), "i8 q");
+        check(cudaMalloc(&d_x, x.size() * 4), "i8 x");
+        check(cudaMalloc(&d_gate, (size_t) max_t * nf * 4), "i8 gate");
+        check(cudaMalloc(&d_up, (size_t) max_t * nf * 4), "i8 up");
+        check(cudaMalloc(&d_g, (size_t) max_t * 4), "i8 g");
+        check(cudaMalloc(&d_o1, (size_t) ne * 4), "i8 o1");
+        check(cudaMalloc(&d_ot, (size_t) max_t * ne * 4), "i8 ot");
+        check(cudaMemcpy(d_wg, wg.data(), wg.size(), cudaMemcpyHostToDevice), "i8 cwg");
+        check(cudaMemcpy(d_wu, wu.data(), wu.size(), cudaMemcpyHostToDevice), "i8 cwu");
+        check(cudaMemcpy(d_wd, wd.data(), wd.size(), cudaMemcpyHostToDevice), "i8 cwd");
+        check(cudaMemcpy(d_x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "i8 cx");
+        check(cudaMemcpy(d_g, g.data(), g.size() * 4, cudaMemcpyHostToDevice), "i8 cg");
+
+        cudaStream_t st;
+        check(cudaStreamCreate(&st), "i8 stream");
+        basalt::kernels::NativeSharedWeights nw;
+        nw.gate_type = nw.up_type = nw.down_type = basalt::kernels::kNativeI8Row;
+        nw.gate_data = d_wg; nw.up_data = d_wu; nw.down_data = d_wd; nw.q8_1 = d_q;
+        basalt::kernels::shared_expert_multi(1, d_x, nw, nullptr, d_gate, d_up, d_g, d_o1, ne, nf, st);
+        check(cudaStreamSynchronize(st), "i8 sync 1");
+        std::vector<float> o1((size_t) ne);
+        check(cudaMemcpy(o1.data(), d_o1, o1.size() * 4, cudaMemcpyDeviceToHost), "i8 co1");
+
+        for (int T : {2, 4, 8}) {
+            basalt::kernels::shared_expert_multi(T, d_x, nw, nullptr, d_gate, d_up, d_g, d_ot, ne, nf, st);
+            check(cudaStreamSynchronize(st), "i8 sync T");
+            std::vector<float> ot((size_t) ne);
+            check(cudaMemcpy(ot.data(), d_ot, ot.size() * 4, cudaMemcpyDeviceToHost), "i8 cot");
+            int diff = 0;
+            double max_abs = 0.0, mag = 0.0;
+            for (int i = 0; i < ne; ++i) {
+                if (!std::isfinite(o1[(size_t) i]) || !std::isfinite(ot[(size_t) i]) ||
+                    std::memcmp(&o1[(size_t) i], &ot[(size_t) i], 4) != 0) ++diff;
+                max_abs = std::max(max_abs, std::fabs((double) o1[(size_t) i] - (double) ot[(size_t) i]));
+                mag = std::max(mag, std::fabs((double) o1[(size_t) i]));
+            }
+            const bool ok = diff == 0 && mag > 0 && std::isfinite(mag);
+            std::printf("  n_embd %5d n_ff %5d T=%d vs T=1: %d of %d outputs differ (max abs %.3e, scale %.3g) %s\n",
+                        ne, nf, T, diff, ne, max_abs, mag, ok ? "ok" : "*** FAIL ***");
+            if (!ok) ++bad;
+        }
+        cudaStreamDestroy(st);
+        cudaFree(d_wg); cudaFree(d_wu); cudaFree(d_wd); cudaFree(d_q); cudaFree(d_x);
+        cudaFree(d_gate); cudaFree(d_up); cudaFree(d_g); cudaFree(d_o1); cudaFree(d_ot);
     }
 
     std::printf("\nshared_expert: %d failures\n", bad);

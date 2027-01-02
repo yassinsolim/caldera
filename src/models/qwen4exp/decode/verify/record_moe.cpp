@@ -132,6 +132,10 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         if (tty != 0) {
             PdlScope ps(pdl);   // after the plan's kernel; the tiles wait for their inputs (moe_tile.cu)
             tiles(p_ptr, p_start, p_counts, p_dst, p_tok, parts_out);
+        } else if (win_sh.n_tok > 0) {
+            const auto& f = lay.fmt[(size_t) l];
+            native_window_moe(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type), win_sh, p_ptr,
+                              p_start, p_counts, p_dst, p_tok, cap, cap, v_.nat_xq_, v_.hit_scratch_, parts_out, cs);
         } else {
             grouped(p_ptr, p_start, p_counts, 0, parts_out);
         }
@@ -253,6 +257,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
+    } else if (win_sh.n_tok > 0 && win_sh.sum != nullptr) {   // native_window_moe's down launch formed it
     } else if (n <= comb_columns(l + 1) && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
         // a narrow window: the next layer's first read forms it (flush_comb when that read does not apply it); a
         // wide window keeps the kernel, whose work the read would repeat per token
