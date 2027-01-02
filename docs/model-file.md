@@ -65,3 +65,7 @@ The NVFP4 pack: [Hy4-flash packs](model-file/hy4-flash.md#hy4-flash-nvfp4-pack).
 ## ERNIE-5.5-Flash pack
 
 [ERNIE-5.5-Flash pack](model-file/ernie55.md).
+
+## Muse Glimmer 1.5 pack
+
+The NVFP4 and STQ packs: [Muse Glimmer 1.5 pack](model-file/museglimmer.md).

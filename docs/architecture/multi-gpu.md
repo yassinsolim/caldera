@@ -173,6 +173,7 @@ The most cards each mode takes, from each adapter's `gpu_modes()`. A model also 
 | Hy4-flash | 4 cards: experts by layer block | 2 cards | refused |
 | ERNIE-5.5-Flash | 4 cards: experts by layer block | 2 cards | refused |
 | Qwen3.8-27B | 2 cards: one prompt stage; decode stays on the main card | 8 cards | refused |
+| Muse Glimmer 1.5 | refused | 8 cards; the NVFP4 pack not on RDNA 3 | refused |
 | Inkling 2 Mini | 2 cards: the experts that spilled from the main card, held on the peer | 2 cards | refused |
 | Gemma 4 (single card only) | refused | refused | refused |
 | GLM-5.3-Flash | 2 cards: experts by layer block, computed in every expert block; no prompt share | refused | refused |
