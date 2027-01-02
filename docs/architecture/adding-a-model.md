@@ -15,7 +15,7 @@ A model lives in `src/models/<arch>/` and `include/basalt/models/<arch>/`. Share
   starts at `pos == 0`: the engine keeps one session per slot across conversations, and a model that keeps no checkpoints gets no other
   signal that a conversation begins (there is no reset hook on `ModelSession`, and the two calls that could bring a parked conversation
   back - `running_state` and `save_cells` - are the ones such a model declines; serve reads a declined restore as its cue to drop the
-  resume and read the prompt from the start, `restore_image` in `serve/session_engine.cpp`, so `pos == 0` really is where a fresh
+  resume and read the prompt from the start, `restore_image` in `serve/session_request.cpp`, so `pos == 0` really is where a fresh
   conversation arrives). Skipping it does not corrupt one conversation, only every later one in that slot, so it is a
   perplexity number and not a crash (`glm5next`: `GlmCaches::reset` from both `prefill_chunk` and `decode_window`; `deepseek41` trims
   its ops at the same place).

@@ -18,7 +18,7 @@ own conversation differs:
 ## The interface
 
 The interface is `include/basalt/model/adapter.hpp`; the shared serve rounds (`src/program/serve/batch_round.cpp`) drive it,
-from the shared engine (`session_engine.cpp`) and from a model's own serving runtime alike. Every model batches through it:
+from the shared engine (`session_runtime.hpp`) and from a model's own serving runtime alike. Every model batches through it:
 one batching path, no model-specific batching mode.
 
 - **Sessions are slots.** A model makes one `ModelSession` per slot (`LoadRequest::sessions`). A session owns its
@@ -105,7 +105,7 @@ session at its first granule, whichever is more, spilling experts only below tha
 changed, when the pool is short), `kv_trim` and `kv_pool_line`; a model without a pool keeps the defaults and sizes every
 session at the whole context.
 
-The session runtime (`session_engine.cpp`) backs a request's prompt and first window before it reads (`admit_room`) and every
+The session runtime (`session_runtime.hpp`) backs a request's prompt and first window before it reads (`admit_room`) and every
 active slot's next window before each round (`next_batch_window`). A short pool parks idle conversations first, the longest
 idle first, into the RAM tier (`ConversationCache::put_slot`) or only on disk, else they are dropped; then a batch admission
 answers `BWAIT <slot>` and the server asks again after the next `BDONE`, no admission runs while a slot waits, and a slot

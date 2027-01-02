@@ -1,5 +1,5 @@
 // include/basalt/model/beside.hpp - a prompt read beside decode windows: the serving thread and the chunk's worker thread
-// share these (session_engine.cpp read_beside, a model's paced prefill_chunk).
+// share these (session_request_read.cpp read_beside, a model's paced prefill_chunk).
 #pragma once
 
 #include <atomic>

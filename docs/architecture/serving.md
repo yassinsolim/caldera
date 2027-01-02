@@ -19,7 +19,10 @@ pays no indirect call. `Flow::next` returns to command dispatch; `Flow::error` e
 | The window's order | `decode_loop.hpp`, `reply_rows.hpp` |
 | The batch slots' rounds: windows, shared rows, groups, accept, drafts | `batch_round.cpp`, `batch_plan.hpp` |
 | Completion, slot admission and reports | `request_finish.cpp` |
-| A model that offers only sessions | `session_engine.cpp` |
+| A model that offers only sessions: its classes, its start and memory commands | `session_runtime.hpp`, `session_engine.cpp` |
+| Its conversations: capture, disk writes, idle parking, the KV pool | `session_write.cpp`, `session_park.cpp`, `session_pool.cpp` |
+| Its requests: the prompt's read, the decode | `session_request_read.cpp`, `session_request.cpp` |
+| Its batch rounds and the in-engine image encoder | `session_swap.cpp` |
 | The console's figures once the server sends `STATS` (XSLOT, XMAP, INFO cards=) | `console_stats.hpp`, `commands.cpp` |
 
 A model with its own serving derives from both classes in its own folder; see `src/models/qwen4exp/serve/`.
