@@ -29,7 +29,7 @@ from serve.api.embeddings import compute_embeddings, parse_embeddings_request
 from serve.api.images import handle_images_generation
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
-                                 ModelUnavailable, ServerStarting)
+                                 ModelUnavailable, QueueFull, QueueTimeout, ServerStarting)
 from serve.engine.process import WakeEvent
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
@@ -535,9 +535,10 @@ def make_handler(target: Service | Router):
                                     prefix=prefix)
             if not router.wait(self.turn, 0):
                 cancel, beat = self._client_cancel(), time.monotonic()
-                while not router.wait(self.turn, TURN_POLL_S):
+                while not router.wait(self.turn, router.poll_s(self.turn, TURN_POLL_S)):
                     if cancel.is_set():
                         raise ClientGone
+                    router.check_timeout(self.turn)
                     if stream and time.monotonic() - beat >= QUEUE_BEAT_S:
                         beat = time.monotonic()
                         try:
@@ -647,11 +648,25 @@ def make_handler(target: Service | Router):
                 data = b"data: " + _wire({"error": err}) + b"\n\ndata: [DONE]\n\n"
             self.wfile.write(data)
 
+        def _queue_refused(self, e) -> None:
+            """A queue limit's answer, in the shape of the API called: 429 for a full queue, 503 for a wait that ran
+            out; a stream that already sent its keep-alives gets it as its error event."""
+            full = isinstance(e, QueueFull)
+            if request_path(self.path) == "/v1/messages":
+                body = {"type": "error", "error": {"type": "rate_limit_error" if full else "overloaded_error",
+                                                   "message": str(e)}}
+            else:
+                body = responses_error_body(str(e), "rate_limit_error" if full else "server_error",
+                                            code="rate_limit_exceeded" if full else "queue_timeout")
+            self._json(429 if full else 503, body, {"Retry-After": str(RETRY_AFTER_S)})
+
         def _starting(self, e) -> None:
             self._json(503, {"error": {"type": "server_error", "message": str(e)}}, {"Retry-After": str(RETRY_AFTER_S)})
 
         def _json(self, code, obj, headers=None):
-            if code >= 400 and request_path(self.path).startswith("/v1/messages"):
+            if (code >= 400 and request_path(self.path).startswith("/v1/messages")
+                    and not (isinstance(obj, dict) and obj.get("type") == "error"
+                             and isinstance(obj.get("error"), dict))):
                 obj = anthropic_error(code, obj["error"]["message"])
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.json(code, obj)
@@ -760,7 +775,7 @@ def make_handler(target: Service | Router):
                     if shown is None:
                         self._json(404, {"error": {"message": "model not found"}})
                     else:
-                        self._json(200, router.metrics(shown))
+                        self._json(200, router.metrics(shown, combined=name is None))
             elif path in ("/api/docs/search", "/api/docs/read", "/api/salty/config"):
                 if self._authorized():
                     self._salty(path)
@@ -782,7 +797,8 @@ def make_handler(target: Service | Router):
                 body = {"status": "ok", "max_context": shown.engine.max_context, "model": shown.model,
                         "images": shown.vision is not None, "api_key": bool(shared.api_key),
                         "loaded": shown.loaded(), "loading": shown.loading, "service": "basalt",
-                        "percent": load.get("percent") if load else None, "swap": router.swap_status()}
+                        "percent": load.get("percent") if load else None, "swap": router.swap_status(),
+                        **router.extra_fields()}
                 if shown.loading and getattr(shared, "health_loading_503", False):
                     # --health-loading 503: a proxy in front takes any 200 as ready; this is the load, in the shape it reads
                     pct = body["percent"]
@@ -841,7 +857,8 @@ def make_handler(target: Service | Router):
                 if self._authorized():
                     status = router.shown().v1_status() if router.services else {"service": "basalt"}
                     startup = {"startup": router.registry.status()} if router.registry is not None else {}
-                    self._json(200, {**status, "models": router.models(), "swap": router.swap_status(), **startup})
+                    self._json(200, {**status, "models": router.models(), "swap": router.swap_status(), **startup,
+                                     **router.extra_fields()})
             elif path in POST_ONLY_PATHS:
                 self._json(405, {"error": {"type": "invalid_request_error",
                                            "message": f"{path} answers a POST, not a GET"}}, headers={"Allow": "POST"})
@@ -883,6 +900,8 @@ def make_handler(target: Service | Router):
                     self._json(200, {"status": "loaded"})
                 except (GpuBusy, EngineStuck, EngineDied) as e:
                     self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                except (QueueFull, QueueTimeout) as e:
+                    self._queue_refused(e)
                 except ClientGone:
                     pass
                 finally:
@@ -897,9 +916,17 @@ def make_handler(target: Service | Router):
                     if not isinstance(req, dict):
                         raise ValueError("send a JSON object")
                 if path in ("/sleep", "/wake"):
-                    if req:
-                        raise ValueError("send an empty JSON object")
-                    result = router.sleep_control(wake=path == "/wake")
+                    if req and set(req) != {"model"}:
+                        raise ValueError('send an empty JSON object, or {"model": NAME}')
+                    if req:                                     # one model, as idle-sleep: its next request wakes it
+                        router.await_model(req["model"])
+                        target = router.service_for(req["model"])
+                        if target is None:
+                            self._json(404, {"error": {"message": "model not found"}})
+                            return
+                        result = router.sleep_model(target, wake=path == "/wake")
+                    else:                                       # every loaded model, held until POST /wake
+                        result = router.sleep_control(wake=path == "/wake")
                     code = (200 if result in ("asleep", "awake") else 409 if result == "busy"
                             else 501 if result == "unsupported" else 503)
                     body = {"status": str(result)}
@@ -1121,6 +1148,8 @@ def make_handler(target: Service | Router):
                 self._json(409, {"error": {"type": "model_busy", "message": str(e)}})
             except ServerStarting as e:
                 self._starting(e)
+            except (QueueFull, QueueTimeout) as e:
+                self._queue_refused(e)
             except (GpuBusy, EngineStarting, ModelUnavailable) as e:
                 self._json(503, {"error": {"type": "server_error", "message": str(e)}})
             except EngineDied as e:                          # before the answer started
