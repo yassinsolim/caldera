@@ -307,6 +307,10 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                                                                 m.Qf, m.attn_h, T, m.attn, tp_bytes, m.cs,
                                                                 (int8_t*) plane, i8::plane_scales(plane, T, ZV)));
     const bool gated = m.qsa_bf16 || rows_i8 ||
+#if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
+                       (fused && basalt::kernels::qsa_prompt_attn_union(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s, nullptr,
+                                                                        m.Qf, m.attn_h, T, m.attn, tp_bytes, m.cs)) ||
+#endif
                        (fused && basalt::kernels::qsa_prompt_attn_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
                                                                         m.Qf, m.attn_h, T, m.cs)) ||
                        (!st.kv_rot && !st.kv_hybrid &&

@@ -283,7 +283,9 @@ MoeBufs moe_bufs_mmq(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
         const size_t grp_b = al256(fused::group_bytes((int64_t) (T * K), (int) n_expert)) +
                              al256(3 * (size_t) (n_expert + 1) * sizeof(int32_t));
         const size_t gu_f = std::max<size_t>(qt * K * 2 * FF, (grp_b + 3) / 4);
-        const size_t h_f = std::max({qt * K * FF, gr * FF, (T * K * FF * sizeof(uint16_t) + 3) / 4});
+        size_t h_f = std::max({qt * K * FF, gr * FF, (T * K * FF * sizeof(uint16_t) + 3) / 4});
+        // the RDNA3 FP16-WMMA path (fp4::run_batch_x16): the FP16 gate/up rows [T * K][2 * FF] live in H's region
+        if (fp4::x16_fits((int) N, (int) FF)) h_f = std::max(h_f, (size_t) T * K * FF);
         const size_t xq = std::max<size_t>(mmq::q8_bytes((int64_t) (qt * K), N), fp4_x_bytes(T, n_expert));
         const size_t hq_fused = al256(fp4::a4_bytes((int64_t) (T * K), FF, (int) n_expert)) +
                                 al256(fp4::scale_count((int64_t) (T * K), (int) n_expert) * sizeof(float));

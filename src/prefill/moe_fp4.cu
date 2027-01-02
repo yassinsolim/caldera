@@ -4,6 +4,7 @@
 // (src/ops/offloaded_sparse_moe/cuda/wide_expert.cuh, src/ops/common/mma.cuh).
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
 #include "basalt/prefill/moe_fp4.hpp"
+#include "basalt/log.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -2039,6 +2040,220 @@ __global__ __launch_bounds__(128) void quantize_tiled_batch_bf16_kernel(
     }
 }
 
+
+// ---- RDNA3/3.5 FP16-WMMA path ("x16"): NVFP4 weights against FP16 activation rows ----
+// Adapted from dardeaw/basalt-rocm 7468be6 src/prefill/mmq/nvfp4_f16_rdna3.cuh: a block is 256 weight rows x 64
+// activation rows (8 waves of 32 weight rows), K in 64-value stages; each thread holds one weight row, widens it from
+// NVFP4 to FP16 in registers and trades it with the other half of the wave; only the activations go through shared
+// memory (8 KiB).  The batch's experts are addressed through the batch's cumulative tile counts (tile_off) and row
+// bounds (bounds): every row index is the layer's absolute expert row.
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__)
+#define BASALT_FP4_X16_GFX11 1
+#else
+#define BASALT_FP4_X16_GFX11 0
+#endif
+namespace x16 {
+constexpr int kRows = 256;   // weight rows a block covers
+constexpr int kCols = 64;    // activation rows (one tile)
+constexpr float kGuScale = 1.0f / 64.0f;
+}  // namespace x16
+
+#if BASALT_FP4_X16_GFX11
+// an EU4M3 byte as half its scale (the E2M1 codes carry the other factor 2)
+__device__ __forceinline__ _Float16 x16_scale_half(uint32_t x) {
+    const uint32_t v = x & 0x7Fu;
+    if (v == 0 || v == 0x7F) return __ushort_as_half(0);
+    const uint32_t e = v >> 3, m = v & 7;
+    if (e == 0) return __float2half_rn((float) m * (1.0f / 1024.0f));
+    return __ushort_as_half((unsigned short) (((e + 7) << 10) | (m << 7)));
+}
+#endif
+
+// A tile's rows [n][2 n_ff] of gate then up (FP16 times kGuScale) -> h = silu(g s_gate) * (u s_up) * s_down (the blob's
+// tail scales) in place over the gate half, times a power of two that puts the row's largest value in [2^9, 2^10),
+// its inverse in `scale[r]`.  One tile (up to 64 rows) a block, four values a thread; the block's tile is mapped
+// through b.tile_off / b.bounds.
+__global__ void x16_swiglu_kernel(const Batch b, uint16_t* __restrict__ gu, float* __restrict__ scale, const int n_ff) {
+#if BASALT_FP4_X16_GFX11
+    __shared__ float top[32];
+    const int tid = threadIdx.x;
+    const int gtile = (int) blockIdx.x + b.tile_off[0];
+    if (gtile >= b.tile_off[b.n]) return;
+    int es = 0, end = b.n - 1;
+    while (es < end) {
+        const int m = (es + end + 1) >> 1;
+        if (b.tile_off[m] <= gtile) es = m; else end = m - 1;
+    }
+    const int row0 = b.bounds[es] + (gtile - b.tile_off[es]) * x16::kCols;
+    const int count = min((int) x16::kCols, (int) (b.bounds[es + 1] - row0));
+    if (count <= 0) return;
+    const float* const tp = reinterpret_cast<const float*>(b.blob[es] + b.tail_off);
+    const float sg = tp[0] / x16::kGuScale, su = tp[1] / x16::kGuScale, sd = tp[2];
+    for (int lr = 0; lr < count; ++lr) {
+        const int r = row0 + lr;
+        uint16_t* const row = gu + (size_t) r * 2 * (size_t) n_ff;
+        const uint2 g = reinterpret_cast<const uint2*>(row)[tid], u = reinterpret_cast<const uint2*>(row + n_ff)[tid];
+        const auto half4 = [](const uint2 v) {   // what passed FP16's range is held at its end
+            const auto f = [](const float x) { return fmaxf(fminf(x, 65504.0f), -65504.0f); };
+            const float2 a = __half22float2(__builtin_bit_cast(__half2, v.x)), bb = __half22float2(__builtin_bit_cast(__half2, v.y));
+            return make_float4(f(a.x), f(a.y), f(bb.x), f(bb.y));
+        };
+        const float4 gf = half4(g), uf = half4(u);
+        const auto act = [&](const float a, const float c) {
+            const float x = a * sg;
+            return x / (1.0f + __expf(-x)) * (c * su) * sd;
+        };
+        const float h[4] = {act(gf.x, uf.x), act(gf.y, uf.y), act(gf.z, uf.z), act(gf.w, uf.w)};
+        float m = fmaxf(fmaxf(fabsf(h[0]), fabsf(h[1])), fmaxf(fabsf(h[2]), fabsf(h[3])));
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+        if ((tid & 31) == 0) top[tid >> 5] = m;
+        __syncthreads();
+        for (int w = 0; w < (int) blockDim.x / 32; ++w) m = fmaxf(m, top[w]);
+        int px = 0;
+        if (m > 0.0f && m < 3e38f) px = min(max(9 - ilogbf(m), -120), 120);
+        const float up = ldexpf(1.0f, px);
+        const __half2 a = __floats2half2_rn(h[0] * up, h[1] * up), bb = __floats2half2_rn(h[2] * up, h[3] * up);
+        reinterpret_cast<uint2*>(row)[tid] = make_uint2(__builtin_bit_cast(uint32_t, a), __builtin_bit_cast(uint32_t, bb));
+        if (tid == 0) scale[r] = ldexpf(1.0f, -px);
+        __syncthreads();
+    }
+#else
+    (void) b; (void) gu; (void) scale; (void) n_ff;
+#endif
+}
+
+// OUT 1: BF16 rows (times act_scale of the activation row where given), 2: FP16 rows times kGuScale.  `off` is the
+// matrix's byte offset in the blobs (0: gate rows then up rows; down_off: the down matrix); dst rows are absolute;
+// `src` maps a row to its activation row (gate/up: the token of b.ids; nullptr: the row itself).
+template <int OUT>
+__launch_bounds__(256)
+__global__ void x16_gemm_kernel(const Batch b, const int64_t off, const uint16_t* __restrict__ act, const int act_ld,
+                                const int32_t* __restrict__ src, const float* __restrict__ act_scale,
+                                uint16_t* __restrict__ dst, const int bpr, const int stride) {
+#if BASALT_FP4_X16_GFX11
+    using h16_t = __fp16 __attribute__((__vector_size__(32)));
+    using f8_t = float __attribute__((ext_vector_type(8)));
+    using h2_t = _Float16 __attribute__((ext_vector_type(2)));
+    using v4u_t = uint32_t __attribute__((ext_vector_type(4)));
+    struct alignas(4) Block { uint32_t w[9]; };   // four scale bytes, then 64 codes: groups of 16, low nibbles first
+    constexpr int NT = x16::kCols / 16, NA = x16::kCols * 8 / 256;
+    __shared__ __align__(16) uint4 sa[x16::kCols * 8];
+    __shared__ float as_[x16::kCols];
+    const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31, id16 = lane & 15, hi = lane >> 4;
+
+    const int gtile = (int) blockIdx.y + b.tile_off[0];
+    if (gtile >= b.tile_off[b.n]) return;
+    int ex = 0, end = b.n - 1;
+    while (ex < end) {
+        const int m = (ex + end + 1) >> 1;
+        if (b.tile_off[m] <= gtile) ex = m; else end = m - 1;
+    }
+    const int row0 = b.bounds[ex] + (gtile - b.tile_off[ex]) * x16::kCols;
+    const int count = min((int) x16::kCols, (int) (b.bounds[ex + 1] - row0));
+    if (count <= 0) return;
+    const int r0 = (int) blockIdx.x * x16::kRows, nt = min(NT, (count + 15) >> 4);
+    if (tid < min(count, (int) x16::kCols))
+        as_[tid] = act_scale != nullptr ? act_scale[row0 + tid] : 1.0f;
+
+    const char* const xe = reinterpret_cast<const char*>(b.blob[ex]) + off;
+    const Block* const wp = reinterpret_cast<const Block*>(xe) + (size_t) (r0 + tid) * (size_t) bpr;
+
+    const uint4* ap[NA];
+    int at[NA];
+#pragma unroll
+    for (int i = 0; i < NA; ++i) {
+        const int c = tid + i * 256, t = c >> 3, k = c & 7;
+        ap[i] = t < count ? reinterpret_cast<const uint4*>(act + (int64_t) (src ? src[row0 + t] : row0 + t) * act_ld + k * 8) : nullptr;
+        at[i] = t * 8 + (k ^ ((t >> 1) & 7));
+    }
+    uint4 ra[NA];
+    Block rw;
+    const auto fetch = [&](const int s) {
+#pragma unroll
+        for (int i = 0; i < NA; ++i) ra[i] = ap[i] != nullptr ? __ldg(ap[i] + s * 8) : make_uint4(0, 0, 0, 0);
+        rw = wp[s];
+    };
+    f8_t acc[2][NT];
+#pragma unroll
+    for (int n = 0; n < NT; ++n) acc[0][n] = acc[1][n] = f8_t{0, 0, 0, 0, 0, 0, 0, 0};
+    fetch(0);
+    for (int s = 0; s < bpr; ++s) {
+#pragma unroll
+        for (int i = 0; i < NA; ++i) sa[at[i]] = ra[i];
+        uint32_t own[4][8];
+#pragma unroll
+        for (int g = 0; g < 4; ++g) {
+            const uint32_t sb = __half_as_ushort(x16_scale_half((rw.w[0] >> (8 * g)) & 0xFFu));
+            const h2_t d = __builtin_bit_cast(h2_t, sb * 0x10001u);
+#pragma unroll
+            for (int q = 0; q < 4; ++q) {   // twice an E2M1 code as the high byte of its FP16: x16_scale_half is half the scale
+                const uint32_t c = rw.w[1 + 2 * g + (q & 1)] >> (q >= 2 ? 4 : 0);
+                const uint32_t bb = __builtin_amdgcn_perm(0x4A484644u, 0x42403C00u, c & 0x07070707u) | ((c & 0x08080808u) << 4);
+                own[g][2 * q] = __builtin_bit_cast(uint32_t, __builtin_bit_cast(h2_t, __builtin_amdgcn_perm(0u, bb, 0x010c000cu)) * d);
+                own[g][2 * q + 1] = __builtin_bit_cast(uint32_t, __builtin_bit_cast(h2_t, __builtin_amdgcn_perm(0u, bb, 0x030c020cu)) * d);
+            }
+        }
+        __syncthreads();
+        if (s + 1 < bpr) fetch(s + 1);
+        __builtin_amdgcn_sched_barrier(0);   // the loads stay ahead of the products
+#pragma unroll
+        for (int g = 0; g < 4; ++g) {
+            uint32_t w0[8], w1[8];
+#pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                const uint32_t o = own[g][i], q = __builtin_amdgcn_permlanex16(o, o, 0x76543210u, 0xfedcba98u, false, false);
+                w0[i] = hi ? q : o;
+                w1[i] = hi ? o : q;
+            }
+            h16_t a0, a1;
+            __builtin_memcpy(&a0, w0, 32);
+            __builtin_memcpy(&a1, w1, 32);
+#pragma unroll
+            for (int n = 0; n < NT; ++n) {
+                if (n >= nt) continue;
+                const int t = n * 16 + id16, z = (t >> 1) & 7;
+                const uint4 v[2] = {sa[t * 8 + ((g * 2) ^ z)], sa[t * 8 + ((g * 2 + 1) ^ z)]};
+                h16_t bb;
+                __builtin_memcpy(&bb, v, 32);
+                acc[0][n] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a0, bb, acc[0][n]);
+                acc[1][n] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a1, bb, acc[1][n]);
+            }
+        }
+        __syncthreads();
+    }
+
+    // a lane holds every other row of its column: four values traded with the other half make a run of eight
+    const auto swap16 = [](const float v) {
+        const uint32_t u = __builtin_bit_cast(uint32_t, v);
+        return __builtin_bit_cast(float, __builtin_amdgcn_permlanex16(u, u, 0x76543210u, 0xfedcba98u, false, false));
+    };
+    const auto f16_pair = [](const float a, const float c) { return __builtin_bit_cast(uint32_t, __floats2half2_rn(a, c)); };
+    const auto bf_up = [](const float v) { const uint32_t u = __builtin_bit_cast(uint32_t, v); return u + 0x7fffu + ((u >> 16) & 1u); };
+#pragma unroll
+    for (int n = 0; n < NT; ++n) {
+        if (n >= nt) continue;
+        const int c = n * 16 + id16;
+        const bool live = c < count;
+        const int64_t o = live ? (int64_t) (row0 + c) * stride : 0;
+        const float f = OUT == 2 ? x16::kGuScale : live ? as_[c] : 0.0f;
+#pragma unroll
+        for (int m = 0; m < 2; ++m) {
+            v4u_t w;
+#pragma unroll
+            for (int e = 0; e < 4; ++e) {
+                const float lo = acc[m][n][e], up = acc[m][n][e + 4], got = swap16(hi ? lo : up), own = hi ? up : lo;
+                const float even = (hi ? got : own) * f, odd = (hi ? own : got) * f;
+                w[e] = OUT == 1 ? (bf_up(even) >> 16) | (bf_up(odd) & 0xffff0000u) : f16_pair(even, odd);
+            }
+            if (live) *reinterpret_cast<v4u_t*>(dst + o + r0 + wave * 32 + m * 16 + 8 * hi) = w;
+        }
+    }
+#else
+    (void) b; (void) off; (void) act; (void) act_ld; (void) src; (void) act_scale; (void) dst; (void) bpr; (void) stride;
+#endif
+}
+
 bool is_gfx12_device() {
     static int cached = -1;
     if (cached >= 0) return cached != 0;
@@ -2046,6 +2261,16 @@ bool is_gfx12_device() {
     (void) cudaGetDevice(&dev);
     cudaDeviceProp prop{};
     cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
+    return cached != 0;
+}
+
+bool is_gfx11_device() {
+    static int cached = -1;
+    if (cached >= 0) return cached != 0;
+    int dev = 0;
+    (void) cudaGetDevice(&dev);
+    cudaDeviceProp prop{};
+    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 11) ? 1 : 0;
     return cached != 0;
 }
 
@@ -4214,6 +4439,51 @@ int run_group(const Group& g, int64_t row_cap, void* stream) {
     }
     return runs;
 }
+bool x16_fits(int n_embd, int ff) {
+    return is_gfx11_device() && n_embd > 0 && ff > 0 && (n_embd % x16::kRows) == 0 && (n_embd % 64) == 0 &&
+           (ff % 128) == 0 && ff <= 1024;
+}
+bool run_batch_x16(const Batch& b, const uint16_t* x16_act, uint16_t* gu16, float* gscale, void* stream) {
+    if (b.n <= 0 || b.total_rows <= 0) return false;
+    if (!x16_fits(b.n_embd, b.ff) || b.dm16 == nullptr || b.ids == nullptr || x16_act == nullptr || gu16 == nullptr ||
+        gscale == nullptr)
+        return false;
+    const cudaStream_t s = (cudaStream_t) stream;
+    (void) cudaGetLastError();   // clear anything stale so the launch errors below are this path's
+    // the batch holds at most (total_rows + kCols - 1) / kCols + n tiles
+    const unsigned tiles = (unsigned)((b.total_rows + x16::kCols - 1) / x16::kCols + b.n + 1);
+    const unsigned gu_groups = (unsigned)((2 * b.ff) / x16::kRows);
+    const unsigned dn_groups = (unsigned)(b.n_embd / x16::kRows);
+    x16_gemm_kernel<2><<<dim3(gu_groups, tiles), 256, 0, s>>>(b, 0, x16_act, b.n_embd, b.ids, nullptr, gu16,
+                                                               b.n_embd / 64, 2 * b.ff);
+    {
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            basalt::log::error("basalt", "prefill fp4 x16 gu: %s (gu_groups=%u tiles=%u n=%d ff=%d n_embd=%d)",
+                               cudaGetErrorString(e), gu_groups, tiles, b.n, b.ff, b.n_embd);
+            return false;
+        }
+    }
+    x16_swiglu_kernel<<<dim3(tiles), (unsigned)(b.ff / 4), 0, s>>>(b, gu16, gscale, b.ff);
+    {
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            basalt::log::error("basalt", "prefill fp4 x16 swiglu: %s", cudaGetErrorString(e));
+            return false;
+        }
+    }
+    x16_gemm_kernel<1><<<dim3(dn_groups, tiles), 256, 0, s>>>(b, (int64_t) b.down_off, gu16, 2 * b.ff, nullptr, gscale,
+                                                               b.dm16, b.ff / 64, b.n_embd);
+    {
+        const cudaError_t e = cudaGetLastError();
+        if (e != cudaSuccess) {
+            basalt::log::error("basalt", "prefill fp4 x16 dn: %s (dn_groups=%u tiles=%u)", cudaGetErrorString(e),
+                               dn_groups, tiles);
+            return false;
+        }
+    }
+    return true;
+}
 bool tma_fits(int n_embd, int ff) { return is_wmma_device() && (n_embd % 64 == 0) && (ff % 64 == 0); }
 void run_batch(const Batch& b, void* stream) {
     if (b.n <= 0 || b.total_rows <= 0) return;
@@ -5802,6 +6072,11 @@ template <bool GATE> void launch(const Args& a, int map_rows, size_t w_off, int6
 }  // namespace
 
 bool tma_fits(int n_embd, int ff) { return tma::fits(n_embd, ff); }
+bool x16_fits(int n_embd, int ff) { (void) n_embd; (void) ff; return false; }
+bool run_batch_x16(const Batch& b, const uint16_t* x16_act, uint16_t* gu16, float* gscale, void* stream) {
+    (void) b; (void) x16_act; (void) gu16; (void) gscale; (void) stream;
+    return false;
+}
 
 size_t a4_bytes(int64_t rows, int64_t cols, int experts) {
     return (size_t) ((rows + kTileTokens - 1) / kTileTokens + experts) * (size_t) ((cols + kKTile - 1) / kKTile) * kAStage;

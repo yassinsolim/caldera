@@ -156,6 +156,14 @@ struct Batch {
 };
 /// Whether run_batch takes the TMA kernels for these widths.
 bool tma_fits(int n_embd, int ff);
+/// RDNA3/3.5 FP16-WMMA path (x16): FP16 activation rows against NVFP4 weights, no activation rounding.  Widths:
+/// n_embd % 256 == 0, ff % 128 == 0, ff <= 1024.  The gate/up product (2*ff rows of n_embd) writes FP16 rows into
+/// gu16 (absolute rows, stride 2*ff, times kGuScale); the SwiGLU applies the blobs' tail scales in place and writes a
+/// per-row power-of-two inverse into gscale (absolute rows); the down product (n_embd rows of ff) writes BF16 rows
+/// into b.dm16 (stride n_embd, absolute rows).  x16_act: the layer's FP16 rows [tokens][n_embd] (b.ids maps a row to
+/// its token).  False: not supported here / nothing launched.
+bool x16_fits(int n_embd, int ff);
+bool run_batch_x16(const Batch& b, const uint16_t* x16_act, uint16_t* gu16, float* gscale, void* stream);
 /// Runs gate/up (SwiGLU -> BF16 H), single-pass BF16->FP4 quantize, and down for the batch on GPU.
 void run_batch(const Batch& b, void* stream);
 

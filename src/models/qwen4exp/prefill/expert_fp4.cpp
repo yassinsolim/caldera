@@ -19,8 +19,14 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
     }
     const int E = (int) m.g->n_expert;
     const Fp4FusedPtrs fp = fp4_fused_ptrs(m.Xq, m.Hq, m.GU, m.T, E);
-    if (m.mixed32_ok) fp4::quantize_tokens(m.mixed, T, N, N, fp.a4x, fp.gsx, m.cs);
-    else fp4::quantize_tokens_f16(m.mixed_h, T, N, N, fp.a4x, fp.gsx, m.cs);
+    // the RDNA3 FP16-WMMA path: FP16 mixed rows -> FP16 gate/up rows in H's region -> SwiGLU in place -> BF16 down rows
+    // in Dm's region; no activation rounding (a chunk whose rows also need the FP32 mixed keeps the FP4 path)
+    const bool x16 = !m.mixed32_ok && m.mixed_h != nullptr && m.H != nullptr && fp.gsh != nullptr &&
+                     fp4::x16_fits((int) N, (int) FF);
+    if (!x16) {
+        if (m.mixed32_ok) fp4::quantize_tokens(m.mixed, T, N, N, fp.a4x, fp.gsx, m.cs);
+        else fp4::quantize_tokens_f16(m.mixed_h, T, N, N, fp.a4x, fp.gsx, m.cs);
+    }
     fused::group(m.ids, T * K, (int) K, E, fp.grp, m.slot_dev, m.src_dev, m.cs);
     // Tables layout in moe_fused.cu: cnt[E] at offset 0, off[E + 1] immediately after at offset E.
     const int32_t* off_dev = reinterpret_cast<const int32_t*>(fp.grp) + E;
@@ -73,7 +79,14 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
             cudaStreamWaitEvent(m.cs, m.copied[(k - 1) % (size_t) m.ring], 0);
         }
         core::progress_beat();
-        fp4::run_batch(b, m.cs);
+        if (x16) {
+            if (!fp4::run_batch_x16(b, m.mixed_h, reinterpret_cast<uint16_t*>(m.H), fp.gsh, m.cs)) {
+                err = "prefill: the x16 expert batch failed";
+                return false;
+            }
+        } else {
+            fp4::run_batch(b, m.cs);
+        }
         if (k > k0) {
             const int rel = (int) ((k - 1) % (size_t) m.ring);
             cudaEventRecord(m.used[rel], m.cs);
